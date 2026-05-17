@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard - TasteMatch Pro</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <div class="liquid-bg">
+        <div class="blob" style="top: 20%; right: -10%; width: 800px; height: 800px;"></div>
+    </div>
+
+    <header>
+        <nav class="container">
+            <a href="dashboard.html" class="logo">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2v20"/><path d="M2 12h20"/></svg>
+                TasteMatch <span style="font-weight: 300; opacity: 0.5; margin-left: 0.25rem;">PRO</span>
+            </a>
+            <div id="nav-links">
+                <!-- Nav handled by main.js for absolute consistency -->
+            </div>
+        </nav>
+    </header>
+
+    <main class="container">
+        <section class="dashboard-header" style="margin-top: 4rem; margin-bottom: 4rem;">
+            <h1 id="welcome-msg" style="font-size: 4rem; line-height: 1;">Welcome back.</h1>
+            <p style="opacity: 0.5; font-size: 1.25rem; font-weight: 300; margin-top: 1rem;">Your personalized culinary journey continues here.</p>
+        </section>
+
+        <section id="search-section" class="bento-item" style="padding: 3rem; margin-bottom: 4rem; display: block; border-radius: 2.5rem;">
+            <h3 style="margin-bottom: 2rem; font-size: 1.5rem; opacity: 0.8;">DISCOVER NEW FLAVORS</h3>
+            <div style="display: flex; gap: 1rem;">
+                <input type="text" id="search-input" placeholder="Search by name, cuisine, or mood..." style="flex: 1; margin-bottom: 0; background: rgba(255,255,255,0.5);">
+                <button id="search-btn" class="btn btn-primary">Find</button>
+            </div>
+            <div id="search-results" class="grid-pro" style="margin-top: 3rem;"></div>
+        </section>
+
+        <section id="recommendations-section" style="margin-bottom: 8rem;">
+            <div style="display: flex; align-items: center; gap: 1rem; margin-bottom: 3rem;">
+                <div style="width: 40px; height: 1px; background: var(--accent);"></div>
+                <h2 style="font-size: 2.5rem;">Recommended</h2>
+            </div>
+            <div id="recommendations" class="grid-pro"></div>
+        </section>
+
+        <section id="feed-section" style="margin-bottom: 8rem;">
+            <div style="display: flex; align-items: center; gap: 1rem; margin-bottom: 3rem;">
+                <div style="width: 40px; height: 1px; background: var(--accent);"></div>
+                <h2 style="font-size: 2.5rem;">The Social Feed</h2>
+            </div>
+            <div id="feed" class="grid-pro"></div>
+        </section>
+    </main>
+
+    <footer style="padding: 8rem 0 4rem; text-align: center; border-top: 1px solid rgba(0,0,0,0.05);">
+        <div class="container">
+            <p style="opacity: 0.3; font-size: 0.75rem; letter-spacing: 0.2em;">&copy; 2026 ELEVATED DISCOVERY CO. ALL RIGHTS RESERVED.</p>
+        </div>
+    </footer>
+
+    <script src="js/auth.js"></script>
+    <script src="js/main.js"></script>
+    <script src="js/dashboard.js"></script>
+</body>
+</html>

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TasteMatch Pro - Elevated Dining Discovery</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <div class="liquid-bg">
+        <div class="blob" style="top: -10%; left: -10%;"></div>
+        <div class="blob" style="bottom: -10%; right: -10%; background: radial-gradient(circle, rgba(28, 25, 23, 0.05) 0%, rgba(250, 250, 249, 0) 70%);"></div>
+    </div>
+
+    <header>
+        <nav>
+            <a href="/" class="logo">
+                <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2v20"/><path d="M2 12h20"/></svg>
+                TasteMatch <span style="font-weight: 300; opacity: 0.5; margin-left: 0.25rem;">PRO</span>
+            </a>
+            <div id="nav-links">
+                <!-- Auth state -->
+            </div>
+        </nav>
+    </header>
+
+    <main class="container">
+        <section class="hero">
+            <h1>Fine dining,<br><span style="color: var(--accent); font-style: italic;">personalized</span>.</h1>
+            <p>Experience the next generation of restaurant discovery. Powered by your tastes, curated by your circle.</p>
+        </section>
+
+        <section class="bento-grid">
+            <div class="bento-item large">
+                <div id="auth-container">
+                    <!-- Login Form -->
+                    <div id="login-form">
+                        <h2 style="margin-bottom: 2rem; font-size: 2.5rem;">Sign In</h2>
+                        <form id="login">
+                            <input type="email" placeholder="EMAIL ADDRESS" required>
+                            <input type="password" placeholder="PASSWORD" required>
+                            <button type="submit" class="btn btn-primary" style="width: 100%;">Enter Experience</button>
+                        </form>
+                        <p style="margin-top: 2rem; text-align: center; font-size: 0.75rem; letter-spacing: 0.1em;">
+                            NEW HERE? <a href="#" id="show-register" style="color: var(--accent); font-weight: 600; text-decoration: none;">CREATE ACCOUNT</a>
+                        </p>
+                    </div>
+
+                    <!-- Register Form -->
+                    <div id="register-form" style="display: none;">
+                        <h2 style="margin-bottom: 2rem; font-size: 2.5rem;">Join Pro</h2>
+                        <form id="register">
+                            <input type="text" placeholder="USERNAME" required>
+                            <input type="email" placeholder="EMAIL ADDRESS" required>
+                            <input type="password" placeholder="PASSWORD" required>
+                            <button type="submit" class="btn btn-primary" style="width: 100%;">Create Account</button>
+                        </form>
+                        <p style="margin-top: 2rem; text-align: center; font-size: 0.75rem; letter-spacing: 0.1em;">
+                            ALREADY JOINED? <a href="#" id="show-login" style="color: var(--accent); font-weight: 600; text-decoration: none;">SIGN IN</a>
+                        </p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="bento-item tall" style="background: var(--primary); color: var(--bg);">
+                <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" style="margin-bottom: auto;"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+                <h3>AI Discovery</h3>
+                <p>Neural matching based on your unique flavor profile.</p>
+            </div>
+
+            <div class="bento-item">
+                <h3>Global Search</h3>
+                <p>Access the world's most curated culinary database.</p>
+            </div>
+
+            <div class="bento-item wide">
+                <h3>Social Sync</h3>
+                <p>See where your most trusted connections are dining tonight.</p>
+            </div>
+
+            <div class="bento-item">
+                <h3>Priority Access</h3>
+                <p>Exclusive reservations at top-tier establishments.</p>
+            </div>
+        </section>
+    </main>
+
+    <footer style="padding: 8rem 0 4rem; text-align: center;">
+        <div class="container">
+            <p style="font-family: 'Bodoni Moda', serif; font-size: 1.5rem; margin-bottom: 2rem; opacity: 0.8;">TasteMatch Pro</p>
+            <p style="opacity: 0.4; font-size: 0.75rem; letter-spacing: 0.2em;">&copy; 2026 ELEVATED DISCOVERY CO. ALL RIGHTS RESERVED.</p>
+        </div>
+    </footer>
+
+    <script src="js/auth.js"></script>
+    <script src="js/main.js"></script>
+</body>
+</html>

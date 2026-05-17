@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Restaurant Details - TasteMatch Pro</title>
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <div class="liquid-bg">
+        <div class="blob" style="top: 30%; left: -20%; width: 1000px; height: 1000px;"></div>
+    </div>
+
+    <header>
+        <nav class="container">
+            <a href="dashboard.html" class="logo">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2v20"/><path d="M2 12h20"/></svg>
+                TasteMatch <span style="font-weight: 300; opacity: 0.5; margin-left: 0.25rem;">PRO</span>
+            </a>
+            <div id="nav-links">
+                <!-- Nav handled by main.js for absolute consistency -->
+            </div>
+        </nav>
+    </header>
+
+    <div class="hero-banner">
+        <img id="res-hero-img" src="https://images.unsplash.com/photo-1514362545857-3bc16c4c7d1b?auto=format&fit=crop&q=80&w=2000" alt="Restaurant Scene">
+        <div class="container">
+            <span id="res-cat" class="badge" style="background: var(--accent); color: white;">GASTRONOMY</span>
+            <h1 id="res-name" style="font-size: 5rem; color: white; margin-top: 1rem;">Loading...</h1>
+            <p id="res-loc" style="color: rgba(255,255,255,0.8); font-size: 1.5rem; font-weight: 300;">Loading Location...</p>
+        </div>
+    </div>
+
+    <main class="container">
+        <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 4rem; margin-top: 8rem; margin-bottom: 8rem;">
+            <div>
+                <h2 style="font-size: 3rem; margin-bottom: 2rem;">The Experience</h2>
+                <p style="font-size: 1.25rem; line-height: 1.8; opacity: 0.7; font-weight: 300;">
+                    At TasteMatch PRO, we believe dining is more than a meal—it's a symphony of flavors and memories. This establishment has been curated for your specific profile, matching your preference for high-end ambiance and authentic culinary techniques.
+                </p>
+                
+                <div style="margin-top: 4rem;">
+                    <h3 style="font-size: 1.5rem; letter-spacing: 0.1em; text-transform: uppercase; margin-bottom: 2rem;">Recent Reviews</h3>
+                    <div id="reviews-container"></div>
+                </div>
+            </div>
+
+            <aside>
+                <div class="bento-item" style="padding: 3rem; display: block; justify-content: flex-start;">
+                    <h3 style="font-family: 'Bodoni Moda', serif; font-size: 2rem; margin-bottom: 1.5rem;">Log Experience</h3>
+                    <form id="review-form">
+                        <div style="margin-bottom: 1.5rem;">
+                            <label style="font-size: 0.75rem; letter-spacing: 0.1em; display: block; margin-bottom: 0.5rem;">RATING</label>
+                            <div class="star-rating">
+                                <input type="radio" id="star5" name="rating" value="5" checked />
+                                <label for="star5" title="5 stars">
+                                    <svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+                                </label>
+                                <input type="radio" id="star4" name="rating" value="4" />
+                                <label for="star4" title="4 stars">
+                                    <svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+                                </label>
+                                <input type="radio" id="star3" name="rating" value="3" />
+                                <label for="star3" title="3 stars">
+                                    <svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+                                </label>
+                                <input type="radio" id="star2" name="rating" value="2" />
+                                <label for="star2" title="2 stars">
+                                    <svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+                                </label>
+                                <input type="radio" id="star1" name="rating" value="1" />
+                                <label for="star1" title="1 star">
+                                    <svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+                                </label>
+                            </div>
+                        </div>
+                        <div style="margin-bottom: 2rem;">
+                            <label style="font-size: 0.75rem; letter-spacing: 0.1em; display: block; margin-bottom: 0.5rem;">THOUGHTS</label>
+                            <textarea id="review-comment" rows="4" placeholder="Describe the atmosphere and palette..." required style="resize: none;"></textarea>
+                        </div>
+                        <button type="submit" class="btn btn-primary" style="width: 100%;">Share Review</button>
+                    </form>
+                </div>
+            </aside>
+        </div>
+    </main>
+
+    <footer style="padding: 8rem 0 4rem; text-align: center; border-top: 1px solid rgba(0,0,0,0.05);">
+        <div class="container">
+            <p style="opacity: 0.3; font-size: 0.75rem; letter-spacing: 0.2em;">&copy; 2026 ELEVATED DISCOVERY CO. ALL RIGHTS RESERVED.</p>
+        </div>
+    </footer>
+
+    <script src="js/auth.js"></script>
+    <script src="js/main.js"></script>
+    <script src="js/restaurant.js"></script>
+</body>
+</html>

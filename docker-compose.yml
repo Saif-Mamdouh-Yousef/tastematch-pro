@@ -1,0 +1,11 @@
+services:
+  tastematch:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - JWT_SECRET=your_super_secret_key_here
+      - DB_PATH=src/db/tastematch.db
+    volumes:
+      - ./src/db:/app/src/db
+    restart: always
