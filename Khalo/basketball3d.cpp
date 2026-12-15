@@ -11,6 +11,10 @@
 //  flattened cube, net = lines (Verlet spring-mass cloth), ball = sphere.
 //  Rim collision is evaluated on the X-Z circle at the rim height.
 //  Units are metres.  X = right, Y = up, Z = towards the camera (hoop at z=0).
+//
+//  Graphics: procedural textures (hardwood, ball leather, crowd), glossy floor
+//  reflections, stencil planar shadows, arena lighting with fog, jointed
+//  athletes posed with 2-bone IK, confetti, scoreboard HUD.
 // ============================================================================
 #define _USE_MATH_DEFINES
 #include <cmath>
@@ -24,6 +28,9 @@
 #include <GLUT/glut.h>
 #else
 #include <GL/glut.h>
+#endif
+#ifndef GL_MULTISAMPLE
+#define GL_MULTISAMPLE 0x809D
 #endif
 
 // ----------------------------------------------------------------- constants
@@ -41,7 +48,8 @@ static const double MAGN = 0.0065;        // Magnus lift constant
 static const double BACKSPIN = 15.0;      // rad/s
 static const double PREVIEW_TIME = 1.5;
 static const double REPLAY_SPEED = 0.25;
-static const double WALL_X = 12.0, WALL_ZB = -6.0, WALL_ZF = 16.0;
+static const double WALL_X = 8.6, WALL_ZB = -4.4, WALL_ZF = 15.0;   // advertising boards
+static const double HOLD_FWD = 0.28, HOLD_Y = 1.90;                  // ball position in the shooter's hands
 static const int PTS_SWISH = 3, PTS_BANK = 2, PTS_RIMIN = 1, BONUS_FAR = 1, BONUS_NOPREVIEW = 1;
 
 // ------------------------------------------------------------------- levels
@@ -63,12 +71,13 @@ static const Level LV[5] = {
 struct Ball { double x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0, w = 0, ang = 0, ax = 0, az = 1; };
 struct Shot { bool board = false, rim = false, scored = false, justScored = false, blocked = false; int floorBounces = 0; };
 struct Frame { double x, y, z, ang, ax, az, hx; };
+struct Particle { double x, y, z, vx, vy, vz, rot, vr, life; float c[3]; };
 enum State { ST_MENU, ST_PLAY, ST_PAUSE, ST_CLEAR, ST_OVER, ST_WIN };
 
 // ------------------------------------------------------------------ globals
 static State state = ST_MENU;
 static int level = 0, spot = 0;
-static double heading = 0, elev = 50, power = 45;
+static double heading = 0, elev = 52, power = 45;
 static bool previewOn = true;
 static double timeLeft = 60, hoopT = 0, hoopX = 0;
 static int score = 0, levelScore = 0, streak = 0, bestStreak = 0, best = 0;
@@ -76,19 +85,23 @@ static int shots = 0, made = 0, nSwish = 0, nBank = 0, nRim = 0, nBlock = 0;
 static bool kUp = false, kDown = false, kLeft = false, kRight = false, kW = false, kS = false;
 static Ball ball; static Shot shot;
 static bool inFlight = false;
-static double shotTime = 0, accum = 0;
-static int stepCount = 0, lastMs = 0, winW = 1100, winH = 700;
+static double shotTime = 0, accum = 0, shootAnim = 9;
+static int stepCount = 0, lastMs = 0, winW = 1200, winH = 720;
 static std::vector<Frame> rec, lastShot;
 static bool replaying = false;
 static double replayT = 0;
 static std::string msg; static double msgTimer = 0; static float msgCol[3] = {1, 1, 1};
-static GLuint courtList = 0;
-static GLUquadric* quad = nullptr;
+static std::vector<Particle> confetti;
+static double frameDt = 0.016, clockT = 0;
+static GLuint sceneList = 0, texWood = 0, texBall = 0, texCrowd = 0;
+static GLUquadric* quad = nullptr; static GLUquadric* ballQuad = nullptr;
 static bool demo = false; static double demoT = 0; static int demoPhase = 0;
+static bool gShadow = false;                 // true while drawing projected shadows (no colours)
+static double camE[3], camT[3]; static bool camInit = false;
 
 // net
-static const int NN = 12, NR = 6;
-static const double NET_SEG = 0.075;
+static const int NN = 16, NR = 7;
+static const double NET_SEG = 0.068;
 struct NP { double x, y, z, px, py, pz; };
 static NP net[NR][NN];
 
@@ -99,8 +112,9 @@ static Defender def;
 // ------------------------------------------------------------------ helpers
 static double spotX() { return LV[level].dist[spot] * sin(LV[level].ang[spot] * PI / 180.0); }
 static double spotZ() { return LV[level].dist[spot] * cos(LV[level].ang[spot] * PI / 180.0); }
+static double frand() { return rand() / (double)RAND_MAX; }
 
-static void setMsg(const std::string& s, float r, float g, float b, double t = 1.6) {
+static void setMsg(const std::string& s, float r, float g, float b, double t = 1.8) {
     msg = s; msgCol[0] = r; msgCol[1] = g; msgCol[2] = b; msgTimer = t;
 }
 static void loadBest() { FILE* f = fopen("best3d.txt", "r"); if (f) { if (fscanf(f, "%d", &best) != 1) best = 0; fclose(f); } }
@@ -125,11 +139,11 @@ static void sweepBox(const double p[3], const double d[3], const double mn[3], c
     bool inside = true;
     for (int i = 0; i < 3; i++) if (p[i] <= mn[i] || p[i] >= mx[i]) inside = false;
     if (inside) {
-        double best = 1e9; int ba = 0; double bs = 1;
+        double bestD = 1e9; int ba = 0; double bs = 1;
         for (int i = 0; i < 3; i++) {
             double l = p[i] - mn[i], r = mx[i] - p[i];
-            if (l < best) { best = l; ba = i; bs = -1; }
-            if (r < best) { best = r; ba = i; bs = 1; }
+            if (l < bestD) { bestD = l; ba = i; bs = -1; }
+            if (r < bestD) { bestD = r; ba = i; bs = 1; }
         }
         if (h.t > 0) {
             h.hit = true; h.t = 0;
@@ -214,7 +228,7 @@ static void stepBall(Ball& b, Shot& f, double dt, double hx) {
         }
         double fr = exp(-0.9 * dt); b.vx *= fr; b.vz *= fr;
     }
-    // walls
+    // advertising boards around the court
     if (b.x < -WALL_X + BR && b.vx < 0) { b.x = -WALL_X + BR; b.vx = -b.vx * 0.5; }
     if (b.x > WALL_X - BR && b.vx > 0) { b.x = WALL_X - BR; b.vx = -b.vx * 0.5; }
     if (b.z < WALL_ZB + BR && b.vz < 0) { b.z = WALL_ZB + BR; b.vz = -b.vz * 0.5; }
@@ -228,7 +242,7 @@ static void stepBall(Ball& b, Shot& f, double dt, double hx) {
 }
 
 // ---- net: Verlet spring-mass cloth hanging from the rim -------------------
-static double netRowR(int j) { return RIM_RAD * (1.0 - 0.38 * j / (NR - 1)); }
+static double netRowR(int j) { return RIM_RAD * (1.0 - 0.36 * j / (NR - 1)); }
 
 static void netInit(double hx) {
     for (int j = 0; j < NR; j++)
@@ -291,7 +305,7 @@ static void defenderBlock(Ball& b, Shot& f) {
     if (f.blocked) return;
     double dx = b.x - def.x, dz = b.z - def.z;
     bool arms = def.armed || def.air;
-    double top = def.jy + (arms ? 2.35 : 1.95) + BR;
+    double top = def.jy + (arms ? 2.15 : 1.9) + BR;
     if (dx * dx + dz * dz < (0.40 + BR) * (0.40 + BR) && b.y > def.jy && b.y < top) {
         b.vx *= -0.3; b.vz *= -0.3; b.vy = -fabs(b.vy) * 0.2 - 1.0;
         f.blocked = true;
@@ -304,7 +318,7 @@ static void defenderBlock(Ball& b, Shot& f) {
 static Ball launchBall(double head, double el, double pw) {
     Ball b; double dx, dz; aimDir(head, dx, dz);
     double v = 5.0 + 0.075 * pw, e = el * PI / 180.0;
-    b.x = spotX() + dx * 0.35; b.y = 2.05; b.z = spotZ() + dz * 0.35;
+    b.x = spotX() + dx * HOLD_FWD; b.y = HOLD_Y; b.z = spotZ() + dz * HOLD_FWD;
     b.vx = v * cos(e) * dx; b.vy = v * sin(e); b.vz = v * cos(e) * dz;
     b.w = BACKSPIN; b.ax = -dz; b.az = dx; b.ang = 0;
     return b;
@@ -313,7 +327,7 @@ static void startLevel(int n) {
     level = n; timeLeft = LV[n].time; levelScore = 0; hoopT = 0; hoopX = 0;
     streak = 0; inFlight = false; replaying = false; lastShot.clear(); rec.clear();
     netInit(0); def = Defender(); def.x = spotX() * 0.62 + 0.6; def.z = spotZ() * 0.62;
-    msgTimer = 0; accum = 0;
+    msgTimer = 0; accum = 0; shootAnim = 9; confetti.clear();
 }
 static void startGame() {
     score = 0; shots = made = nSwish = nBank = nRim = nBlock = 0; bestStreak = 0; spot = 0;
@@ -332,11 +346,22 @@ static void shoot() {
     ball = launchBall(heading, elev, power);
     shot = Shot(); inFlight = true; shotTime = 0; stepCount = 0; rec.clear(); shots++;
     def.armed = true; def.timer = LV[level].react;
+    shootAnim = 0;
+}
+static void spawnConfetti(double x, double y, double z, int n) {
+    static const float pal[6][3] = {{1, 0.55f, 0.1f}, {1, 0.9f, 0.2f}, {0.2f, 0.5f, 1}, {1, 1, 1}, {0.9f, 0.2f, 0.3f}, {0.3f, 0.9f, 0.5f}};
+    for (int i = 0; i < n; i++) {
+        Particle p; double a = frand() * 2 * PI, s = 0.8 + frand() * 2.2;
+        p.x = x; p.y = y; p.z = z; p.vx = cos(a) * s; p.vz = sin(a) * s; p.vy = 2.0 + frand() * 3.5;
+        p.rot = frand() * 360; p.vr = (frand() - 0.5) * 900; p.life = 2.0 + frand() * 1.2;
+        int k = rand() % 6; p.c[0] = pal[k][0]; p.c[1] = pal[k][1]; p.c[2] = pal[k][2];
+        confetti.push_back(p);
+    }
 }
 static void onScore() {
     int pts; std::string name;
-    if (shot.rim) { pts = PTS_RIMIN; name = "RIM-IN!"; nRim++; }
-    else if (shot.board) { pts = PTS_BANK; name = "BANK SHOT!"; nBank++; }
+    if (shot.rim) { pts = PTS_RIMIN; name = "RIM-IN"; nRim++; }
+    else if (shot.board) { pts = PTS_BANK; name = "BANK SHOT"; nBank++; }
     else { pts = PTS_SWISH; name = "SWISH!"; nSwish++; }
     if (spot == 2 || LV[level].dist[spot] > 6.0) pts += BONUS_FAR;
     if (!previewOn) pts += BONUS_NOPREVIEW;
@@ -344,14 +369,15 @@ static void onScore() {
     if (streak >= 3) pts += 1;
     made++; levelScore += pts; score += pts; if (score > best) best = score;
     char buf[64]; snprintf(buf, sizeof buf, "%s  +%d", name.c_str(), pts);
-    setMsg(buf, 1.0f, 0.92f, 0.3f);
+    setMsg(buf, 1.0f, 0.78f, 0.2f);
+    spawnConfetti(hoopX, RIM_H + 0.1, 0, shot.rim ? 70 : 140);
 }
 static void endShot() {
     inFlight = false;
     if (rec.size() > 2) lastShot = rec;
     if (!shot.scored) {
         streak = 0;
-        if (shot.blocked) { nBlock++; setMsg("BLOCKED!", 1.0f, 0.4f, 0.3f); } else setMsg("MISS", 1.0f, 0.65f, 0.65f);
+        if (shot.blocked) { nBlock++; setMsg("BLOCKED!", 1.0f, 0.35f, 0.3f); } else setMsg("MISS", 0.85f, 0.85f, 0.95f);
     }
     if (levelScore >= LV[level].target) endLevel(true);
 }
@@ -368,6 +394,14 @@ static void flightStep() {
     bool landed = shot.scored && ball.y <= BR + 0.01;
     if (shot.floorBounces >= 3 || resting || landed || shotTime > 8.0) endShot();
 }
+static void updateConfetti(double dt) {
+    for (auto& p : confetti) {
+        p.vy -= 4.0 * dt; double k = exp(-1.8 * dt); p.vx *= k; p.vz *= k; p.vy *= exp(-0.6 * dt);
+        p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.rot += p.vr * dt; p.life -= dt;
+        if (p.y < 0.01) { p.y = 0.01; p.vx = p.vz = p.vy = 0; p.vr = 0; }
+    }
+    confetti.erase(std::remove_if(confetti.begin(), confetti.end(), [](const Particle& p) { return p.life <= 0; }), confetti.end());
+}
 static void update(double dt) {
     if (msgTimer > 0) msgTimer -= dt;
     if (state == ST_PLAY && !inFlight && !replaying) {
@@ -381,12 +415,14 @@ static void update(double dt) {
         elev = std::max(15.0, std::min(80.0, elev));
         power = std::max(0.0, std::min(100.0, power));
     }
+    if (state != ST_PAUSE) updateConfetti(dt);
     if (replaying) {
         replayT += dt * REPLAY_SPEED * 60.0;
         if (replayT >= (double)lastShot.size() + 20) { if (state == ST_PLAY) replaying = false; else replayT = 0; }
         return;
     }
     if (state != ST_PLAY) return;
+    shootAnim += dt;
     timeLeft -= dt; accum += dt;
     while (accum >= DT && state == ST_PLAY) {
         accum -= DT; hoopT += DT;
@@ -398,36 +434,293 @@ static void update(double dt) {
 }
 
 // ======================================================================
-//  DRAWING
+//  PROCEDURAL TEXTURES
 // ======================================================================
-static void col(double r, double g, double b, double a = 1.0) { glColor4d(r, g, b, a); }
+static unsigned hash32(unsigned x) { x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16; return x; }
+static double rnd01(unsigned x) { return (hash32(x) & 0xFFFFFF) / 16777216.0; }
+static double vnoise(double x, double y, unsigned s) {
+    int xi = (int)floor(x), yi = (int)floor(y); double fx = x - xi, fy = y - yi;
+    auto h = [&](int a, int b) { return rnd01((unsigned)a * 374761393U + (unsigned)b * 668265263U + s * 2246822519U); };
+    double u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+    double a = h(xi, yi) + (h(xi + 1, yi) - h(xi, yi)) * u, b = h(xi, yi + 1) + (h(xi + 1, yi + 1) - h(xi, yi + 1)) * u;
+    return a + (b - a) * v;
+}
+static unsigned char cb(double v) { return (unsigned char)std::max(0.0, std::min(255.0, v * 255.0)); }
+
+static GLuint uploadTex(int w, int h, const std::vector<unsigned char>& d, bool repeat) {
+    GLuint t; glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, repeat ? GL_REPEAT : GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, repeat ? GL_REPEAT : GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    gluBuild2DMipmaps(GL_TEXTURE_2D, GL_RGB, w, h, GL_RGB, GL_UNSIGNED_BYTE, d.data());
+    return t;
+}
+
+// hardwood: 8 maple planks across, grain along the plank, random end joints
+static void makeWood() {
+    const int W = 512, H = 512; std::vector<unsigned char> d(W * H * 3);
+    for (int py = 0; py < H; py++)
+        for (int px = 0; px < W; px++) {
+            int plank = px / 64, lx = px % 64;
+            double tone = 0.86 + 0.26 * rnd01(plank * 911 + 7);
+            double g = vnoise(lx * 0.05 + plank * 13, py * 0.005, 11) * 0.65 + vnoise(lx * 0.2 + plank * 13, py * 0.03, 23) * 0.35;
+            double streak = 0.5 + 0.5 * sin(lx * 0.5 + g * 10.0);
+            double b = tone * (0.9 + 0.11 * streak) * (0.93 + 0.14 * vnoise(px * 0.012, py * 0.008, 5));
+            if (lx == 0 || lx == 63) b *= 0.72;
+            int off = (int)(rnd01(plank * 131 + 3) * 512);
+            if (((py + off) % 256) < 2) b *= 0.62;
+            unsigned char* c = &d[(py * W + px) * 3];
+            c[0] = cb(0.80 * b); c[1] = cb(0.56 * b); c[2] = cb(0.33 * b);
+        }
+    texWood = uploadTex(W, H, d, true);
+}
+
+// basketball leather: pebbled orange, two great-circle seams + two curved seams
+static void makeBallTex() {
+    const int W = 512, H = 256; std::vector<unsigned char> d(W * H * 3);
+    for (int py = 0; py < H; py++)
+        for (int px = 0; px < W; px++) {
+            double th = px / (double)W * 2 * PI, ph = (py + 0.5) / H * PI - PI / 2;
+            double x = cos(ph) * cos(th), y = cos(ph) * sin(th), z = sin(ph);
+            double s = std::min(std::min(fabs(z), fabs(y)), fabs(fabs(x) - 0.62) * 1.25);
+            double peb = 0.88 + 0.16 * rnd01(px * 7919 + py * 104729) + 0.08 * (vnoise(px * 0.08, py * 0.16, 9) - 0.5);
+            double r = 0.86 * peb, g = 0.40 * peb, b = 0.12 * peb;
+            if (s < 0.022) { r = 0.07; g = 0.05; b = 0.04; }
+            else if (s < 0.05) { double k = 0.78 + 0.22 * (s - 0.022) / 0.028; r *= k; g *= k; b *= k; }
+            unsigned char* c = &d[(py * W + px) * 3];
+            c[0] = cb(r); c[1] = cb(g); c[2] = cb(b);
+        }
+    texBall = uploadTex(W, H, d, true);
+}
+
+// crowd: 8 rows of seated fans (heads, shirts, some with raised arms), tiles horizontally
+static void makeCrowd() {
+    const int W = 512, H = 256; std::vector<float> f(W * H * 3);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int ly = y % 32; float* c = &f[(y * W + x) * 3];
+            double k = 0.85 + 0.15 * ly / 32.0;
+            c[0] = (float)(0.05 * k); c[1] = (float)(0.06 * k); c[2] = (float)(0.11 * k);
+            if (ly < 5) { c[0] = 0.13f; c[1] = 0.15f; c[2] = 0.24f; }
+        }
+    auto blend = [&](int x, int y, const float col[3], double a) {
+        if (y < 0 || y >= H || a <= 0) return;
+        x = ((x % W) + W) % W; float* c = &f[(y * W + x) * 3];
+        for (int i = 0; i < 3; i++) c[i] = (float)(c[i] * (1 - a) + col[i] * a);
+    };
+    auto ellipse = [&](double cx, double cy, double rx, double ry, const float col[3]) {
+        for (int y = (int)(cy - ry - 2); y <= (int)(cy + ry + 2); y++)
+            for (int x = (int)(cx - rx - 2); x <= (int)(cx + rx + 2); x++) {
+                double dx = (x + 0.5 - cx) / rx, dy = (y + 0.5 - cy) / ry, dd = sqrt(dx * dx + dy * dy);
+                double cov = std::max(0.0, std::min(1.0, (1 - dd) * std::min(rx, ry) + 0.5));
+                blend(x, y, col, cov);
+            }
+    };
+    static const float shirts[8][3] = {{0.95f, 0.5f, 0.1f}, {0.15f, 0.35f, 0.85f}, {0.92f, 0.92f, 0.94f}, {0.85f, 0.15f, 0.15f},
+                                       {0.12f, 0.16f, 0.35f}, {0.95f, 0.8f, 0.2f}, {0.2f, 0.65f, 0.35f}, {0.15f, 0.15f, 0.17f}};
+    static const float skins[4][3] = {{0.95f, 0.78f, 0.62f}, {0.82f, 0.6f, 0.44f}, {0.6f, 0.4f, 0.27f}, {0.4f, 0.26f, 0.17f}};
+    static const float hairs[3][3] = {{0.08f, 0.06f, 0.05f}, {0.35f, 0.22f, 0.1f}, {0.75f, 0.6f, 0.35f}};
+    static const float seat[3] = {0.14f, 0.24f, 0.55f};
+    unsigned n = 1;
+    for (int r = 0; r < 8; r++)
+        for (int x0 = 0; x0 < W; x0 += 16) {
+            n++;
+            double cx = x0 + 8 + (rnd01(n * 3) - 0.5) * 4, y0 = r * 32;
+            if (rnd01(n * 5) < 0.09) { ellipse(cx, y0 + 12, 6, 7, seat); continue; }
+            const float* sh = shirts[(int)(rnd01(n * 7) * 8)];
+            const float* sk = skins[(int)(rnd01(n * 11) * 4)];
+            if (rnd01(n * 13) < 0.16) {                       // cheering: raised arms
+                ellipse(cx - 5.6, y0 + 20, 1.4, 6, sk); ellipse(cx + 5.6, y0 + 20, 1.4, 6, sk);
+            }
+            ellipse(cx, y0 + 11, 5.6, 7.5, sh);
+            ellipse(cx, y0 + 20.5, 3.4, 3.8, sk);
+            if (rnd01(n * 17) < 0.8) ellipse(cx, y0 + 22.6, 3.5, 2.0, hairs[(int)(rnd01(n * 19) * 3)]);
+        }
+    std::vector<unsigned char> d(W * H * 3);
+    for (size_t i = 0; i < f.size(); i++) d[i] = cb(f[i]);
+    texCrowd = uploadTex(W, H, d, true);
+}
+
+// ======================================================================
+//  DRAWING HELPERS
+// ======================================================================
+static void col(double r, double g, double b, double a = 1.0) { if (!gShadow) glColor4d(r, g, b, a); }
+static void colv(const float c[3]) { col(c[0], c[1], c[2]); }
 static void box(double cx, double cy, double cz, double sx, double sy, double sz) {
     glPushMatrix(); glTranslated(cx, cy, cz); glScaled(sx, sy, sz); glutSolidCube(1.0); glPopMatrix();
 }
-static void sphere(double x, double y, double z, double r, int n = 16) {
-    glPushMatrix(); glTranslated(x, y, z); glutSolidSphere(r, n, n / 2 + 2); glPopMatrix();
+static void ellipsoid(double x, double y, double z, double rx, double ry, double rz, int n = 18) {
+    glPushMatrix(); glTranslated(x, y, z); glScaled(rx, ry, rz); gluSphere(quad, 1.0, n, n * 2 / 3); glPopMatrix();
 }
-static void limb(double x1, double y1, double z1, double x2, double y2, double z2, double r) {
-    double dx = x2 - x1, dy = y2 - y1, dz = z2 - z1, len = sqrt(dx * dx + dy * dy + dz * dz);
+static void sphere(double x, double y, double z, double r, int n = 16) { ellipsoid(x, y, z, r, r, r, n); }
+// tapered limb from a to b with rounded joints
+static void limbT(const double a[3], const double b[3], double r0, double r1, int seg = 14) {
+    double dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], len = sqrt(dx * dx + dy * dy + dz * dz);
     if (len < 1e-6) return;
-    glPushMatrix(); glTranslated(x1, y1, z1);
+    glPushMatrix(); glTranslated(a[0], a[1], a[2]);
     if (fabs(dx) + fabs(dy) < 1e-9) { if (dz < 0) glRotated(180, 1, 0, 0); }
     else glRotated(acos(dz / len) * 180.0 / PI, -dy, dx, 0);
-    gluCylinder(quad, r, r, len, 12, 1);
+    gluCylinder(quad, r0, r1, len, seg, 1);
     glPopMatrix();
-    sphere(x1, y1, z1, r, 10); sphere(x2, y2, z2, r, 10);
+    sphere(a[0], a[1], a[2], r0, seg); sphere(b[0], b[1], b[2], r1, seg);
 }
-static void floorQuad(double x1, double z1, double x2, double z2, double y = 0.0) {
+static void limbT(double ax, double ay, double az, double bx, double by, double bz, double r0, double r1, int seg = 14) {
+    double a[3] = {ax, ay, az}, b[3] = {bx, by, bz}; limbT(a, b, r0, r1, seg);
+}
+static double strokeLen(const std::string& s, void* font) { double w = 0; for (char c : s) w += glutStrokeWidth(font, c); return w; }
+// stroke text in the XY plane, centred at the origin, given height in metres / pixels
+static void strokeCentered(const std::string& s, double h, void* font = GLUT_STROKE_ROMAN) {
+    double sc = h / 119.05, w = strokeLen(s, font);
+    glPushMatrix(); glScaled(sc, sc, sc); glTranslated(-w / 2, 0, 0);
+    for (char c : s) glutStrokeCharacter(font, c);
+    glPopMatrix();
+}
+
+// 2-bone IK: shoulder s, target t, bone lengths, pole direction -> elbow e
+static void ik(const double s[3], const double t[3], double L1, double L2, const double pole[3], double e[3]) {
+    double d[3] = {t[0] - s[0], t[1] - s[1], t[2] - s[2]}, dl = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (dl < 1e-6) { e[0] = s[0]; e[1] = s[1] - L1; e[2] = s[2]; return; }
+    double dir[3] = {d[0] / dl, d[1] / dl, d[2] / dl};
+    double dd = std::max(fabs(L1 - L2) + 1e-4, std::min(dl, L1 + L2 - 1e-4));
+    double a = (L1 * L1 - L2 * L2 + dd * dd) / (2 * dd), h = sqrt(std::max(0.0, L1 * L1 - a * a));
+    double pd = pole[0] * dir[0] + pole[1] * dir[1] + pole[2] * dir[2];
+    double pp[3] = {pole[0] - dir[0] * pd, pole[1] - dir[1] * pd, pole[2] - dir[2] * pd};
+    double pl = sqrt(pp[0] * pp[0] + pp[1] * pp[1] + pp[2] * pp[2]);
+    if (pl < 1e-6) { pp[0] = 0; pp[1] = -1; pp[2] = 0; pl = 1; }
+    for (int i = 0; i < 3; i++) e[i] = s[i] + dir[i] * a + pp[i] / pl * h;
+}
+
+// ======================================================================
+//  ATHLETES
+// ======================================================================
+struct Look { float jersey[3], trim[3], shorts[3], skin[3], hair[3], shoe[3]; const char* num; bool band; };
+struct Pose { double hipY, lf[3], rf[3], lh[3], rh[3]; };
+static const Look SHOOTER = {{0.12f, 0.36f, 0.86f}, {1.0f, 0.62f, 0.12f}, {0.10f, 0.28f, 0.72f}, {0.80f, 0.58f, 0.42f}, {0.08f, 0.06f, 0.05f}, {0.97f, 0.97f, 0.97f}, "7", true};
+static const Look DEFENDER = {{0.82f, 0.12f, 0.14f}, {0.98f, 0.98f, 0.98f}, {0.70f, 0.08f, 0.10f}, {0.52f, 0.34f, 0.22f}, {0.06f, 0.05f, 0.04f}, {0.12f, 0.12f, 0.14f}, "23", false};
+
+enum PoseMode { P_IDLE, P_HOLD, P_SHOOT, P_GUARD, P_BLOCK };
+static void set3(double v[3], double x, double y, double z) { v[0] = x; v[1] = y; v[2] = z; }
+
+// body space: figure faces -Z, feet on y = 0
+static Pose makePose(PoseMode m, double t, double el) {
+    Pose p; double crouch = 0.1;
+    set3(p.lf, -0.14, 0.09, 0.03); set3(p.rf, 0.14, 0.09, -0.07);
+    if (m == P_HOLD) crouch = 0.18;
+    if (m == P_GUARD) { crouch = 0.55; set3(p.lf, -0.24, 0.09, 0.02); set3(p.rf, 0.24, 0.09, -0.04); }
+    if (m == P_SHOOT && t < 0.6) crouch = 0.05;
+    p.hipY = 0.99 - 0.16 * crouch;
+    double hy = p.hipY;
+    switch (m) {
+    case P_IDLE: set3(p.lh, -0.3, hy - 0.02, -0.04); set3(p.rh, 0.3, hy - 0.02, -0.04); break;
+    case P_HOLD: set3(p.lh, -0.12, HOLD_Y - 0.01, -HOLD_FWD + 0.01); set3(p.rh, 0.05, HOLD_Y - 0.07, -HOLD_FWD + 0.1); break;
+    case P_SHOOT: {
+        double k = std::min(1.0, t / 0.15);                        // blend from set point to follow-through
+        double a = std::min(80.0, el + 22) * PI / 180.0;
+        double rx = 0.06, ry = hy + 0.44 + 0.57 * sin(a), rz = -0.57 * cos(a);
+        double lx = -0.12, ly = hy + 0.44 + 0.5 * sin(a), lz = -0.5 * cos(a) + 0.04;
+        set3(p.rh, 0.05 + (rx - 0.05) * k, (HOLD_Y - 0.07) + (ry - (HOLD_Y - 0.07)) * k, (-HOLD_FWD + 0.1) + (rz + HOLD_FWD - 0.1) * k);
+        set3(p.lh, -0.12 + (lx + 0.12) * k, (HOLD_Y - 0.01) + (ly - HOLD_Y + 0.01) * k, (-HOLD_FWD + 0.01) + (lz + HOLD_FWD - 0.01) * k);
+        if (t > 1.4) { double u = std::min(1.0, (t - 1.4) / 0.5);    // arms come down slowly
+            for (int i = 0; i < 3; i++) { double idle[2][3] = {{-0.3, hy - 0.02, -0.04}, {0.3, hy - 0.02, -0.04}};
+                p.lh[i] += (idle[0][i] - p.lh[i]) * u; p.rh[i] += (idle[1][i] - p.rh[i]) * u; } }
+        break; }
+    case P_GUARD: set3(p.lh, -0.56, hy + 0.36, -0.16); set3(p.rh, 0.56, hy + 0.36, -0.16); break;
+    case P_BLOCK: set3(p.lh, -0.2, hy + 1.0, -0.1); set3(p.rh, 0.2, hy + 1.0, -0.1); break;
+    }
+    return p;
+}
+
+static void drawAthlete(double x, double z, double yawDeg, double jy, const Look& L, const Pose& P) {
+    glPushMatrix(); glTranslated(x, jy, z); glRotated(yawDeg, 0, 1, 0);
+    double hy = P.hipY;
+    // legs
+    for (int s = -1; s <= 1; s += 2) {
+        double hip[3] = {s * 0.1, hy, 0}, knee[3];
+        const double* foot = s < 0 ? P.lf : P.rf;
+        double pole[3] = {s * 0.15, 0, -1};
+        ik(hip, foot, 0.47, 0.47, pole, knee);
+        colv(L.skin); limbT(hip, knee, 0.082, 0.062); limbT(knee, foot, 0.06, 0.043);
+        double sk[3]; for (int i = 0; i < 3; i++) sk[i] = foot[i] + (knee[i] - foot[i]) * 0.32;
+        col(0.96, 0.96, 0.96); limbT(foot, sk, 0.047, 0.05);                       // socks
+        double sh[3]; for (int i = 0; i < 3; i++) sh[i] = hip[i] + (knee[i] - hip[i]) * 0.58;
+        colv(L.shorts); limbT(hip, sh, 0.112, 0.104);                               // shorts leg
+        double tr[3]; for (int i = 0; i < 3; i++) tr[i] = hip[i] + (knee[i] - hip[i]) * 0.54;
+        colv(L.trim); limbT(tr, sh, 0.107, 0.106);                                  // shorts trim
+        colv(L.shoe); ellipsoid(foot[0], 0.065 + (foot[1] - 0.09), foot[2] - 0.05, 0.068, 0.058, 0.14);
+        col(0.15, 0.15, 0.17); ellipsoid(foot[0], 0.024 + (foot[1] - 0.09), foot[2] - 0.05, 0.072, 0.024, 0.15);
+        colv(L.trim); ellipsoid(foot[0] + s * 0.05, 0.07 + (foot[1] - 0.09), foot[2] - 0.04, 0.03, 0.025, 0.07);
+    }
+    // pelvis + torso (elliptical tapered jersey)
+    colv(L.shorts); ellipsoid(0, hy + 0.03, 0, 0.205, 0.12, 0.135);
+    colv(L.jersey);
+    glPushMatrix(); glTranslated(0, hy + 0.04, 0); glRotated(-90, 1, 0, 0); glScaled(1, 0.62, 1);
+    gluCylinder(quad, 0.175, 0.215, 0.42, 22, 2); glPopMatrix();
+    ellipsoid(0, hy + 0.46, 0, 0.235, 0.075, 0.135);
+    colv(L.trim); limbT(-0.205, hy + 0.36, 0, -0.205, hy + 0.06, 0, 0.012, 0.012, 6); limbT(0.205, hy + 0.36, 0, 0.205, hy + 0.06, 0, 0.012, 0.012, 6);
+    ellipsoid(0, hy + 0.5, -0.01, 0.085, 0.03, 0.075);                               // collar
+    // neck, head, hair, ears, nose
+    colv(L.skin); limbT(0, hy + 0.46, 0, 0, hy + 0.6, 0, 0.056, 0.052);
+    ellipsoid(0, hy + 0.71, 0, 0.105, 0.125, 0.112, 22);
+    ellipsoid(0.103, hy + 0.71, 0.01, 0.022, 0.036, 0.026); ellipsoid(-0.103, hy + 0.71, 0.01, 0.022, 0.036, 0.026);
+    ellipsoid(0, hy + 0.695, -0.108, 0.02, 0.028, 0.025);
+    colv(L.hair); ellipsoid(0, hy + 0.752, 0.016, 0.112, 0.092, 0.115, 18);
+    if (L.band) { colv(L.trim); glPushMatrix(); glTranslated(0, hy + 0.76, 0.005); glRotated(90, 1, 0, 0); glutSolidTorus(0.013, 0.108, 8, 24); glPopMatrix(); }
+    // arms
+    for (int s = -1; s <= 1; s += 2) {
+        double sh[3] = {s * 0.215, hy + 0.44, 0}, el[3];
+        const double* hand = s < 0 ? P.lh : P.rh;
+        double pole[3] = {s * 1.0, -0.7, 0.5};
+        ik(sh, hand, 0.31, 0.29, pole, el);
+        colv(L.jersey); ellipsoid(s * 0.2, hy + 0.445, 0, 0.075, 0.065, 0.085);    // shoulder strap
+        colv(L.skin); limbT(sh, el, 0.058, 0.047); limbT(el, hand, 0.046, 0.037);
+        double wb[3]; for (int i = 0; i < 3; i++) wb[i] = hand[i] + (el[i] - hand[i]) * 0.2;
+        colv(L.trim); limbT(hand, wb, 0.042, 0.044, 10);                             // wristband
+        colv(L.skin); ellipsoid(hand[0], hand[1], hand[2], 0.046, 0.05, 0.042);
+    }
+    // jersey numbers on the back (+Z) and front (-Z)
+    if (!gShadow) {
+        glDisable(GL_LIGHTING); glDisable(GL_LIGHT0);
+        for (int side = 0; side < 2; side++) {
+            glPushMatrix();
+            glTranslated(0, hy + 0.17, side == 0 ? 0.131 : -0.131);
+            if (side == 1) glRotated(180, 0, 1, 0);
+            col(0.03, 0.03, 0.05); glLineWidth(6.0f); strokeCentered(L.num, 0.17);
+            colv(L.trim); glLineWidth(3.5f); strokeCentered(L.num, 0.17);
+            glPopMatrix();
+        }
+        glLineWidth(1.0f); glEnable(GL_LIGHT0); glEnable(GL_LIGHTING);
+    }
+    glPopMatrix();
+}
+
+// ======================================================================
+//  WORLD
+// ======================================================================
+static void floorTile(double x0, double z0, double x1, double z1, double y, bool tex) {
     glBegin(GL_QUADS); glNormal3d(0, 1, 0);
-    glVertex3d(x1, y, z2); glVertex3d(x2, y, z2); glVertex3d(x2, y, z1); glVertex3d(x1, y, z1); glEnd();
+    if (tex) { glTexCoord2d(x0 / 1.6, z1 / 3.2); }
+    glVertex3d(x0, y, z1);
+    if (tex) { glTexCoord2d(x1 / 1.6, z1 / 3.2); }
+    glVertex3d(x1, y, z1);
+    if (tex) { glTexCoord2d(x1 / 1.6, z0 / 3.2); }
+    glVertex3d(x1, y, z0);
+    if (tex) { glTexCoord2d(x0 / 1.6, z0 / 3.2); }
+    glVertex3d(x0, y, z0);
+    glEnd();
 }
-static void stripe(double x1, double z1, double x2, double z2, double w) {   // painted line on the floor
+static void paintRect(double x0, double z0, double x1, double z1, double y) {     // subdivided so lighting stays smooth
+    for (double x = x0; x < x1 - 1e-9; x += 0.5)
+        for (double z = z0; z < z1 - 1e-9; z += 0.5) floorTile(x, z, std::min(x + 0.5, x1), std::min(z + 0.5, z1), y, false);
+}
+static void stripe(double x1, double z1, double x2, double z2, double w) {
     double dx = x2 - x1, dz = z2 - z1, l = sqrt(dx * dx + dz * dz);
     if (l < 1e-9) return;
     double nx = -dz / l * w / 2, nz = dx / l * w / 2;
     glBegin(GL_QUADS); glNormal3d(0, 1, 0);
-    glVertex3d(x1 - nx, 0.004, z1 - nz); glVertex3d(x1 + nx, 0.004, z1 + nz);
-    glVertex3d(x2 + nx, 0.004, z2 + nz); glVertex3d(x2 - nx, 0.004, z2 - nz); glEnd();
+    glVertex3d(x1 - nx, 0.006, z1 - nz); glVertex3d(x2 - nx, 0.006, z2 - nz);
+    glVertex3d(x2 + nx, 0.006, z2 + nz); glVertex3d(x1 + nx, 0.006, z1 + nz); glEnd();
 }
 static void arcStripe(double cx, double cz, double r, double a0, double a1, double w, int n = 48) {
     for (int i = 0; i < n; i++) {
@@ -435,158 +728,185 @@ static void arcStripe(double cx, double cz, double r, double a0, double a1, doub
         stripe(cx + r * cos(t0), cz + r * sin(t0), cx + r * cos(t1), cz + r * sin(t1), w);
     }
 }
+static void adText(const char* s, double x, double y, double z, double rotY, float r, float g, float b) {
+    glPushMatrix(); glTranslated(x, y, z); glRotated(rotY, 0, 1, 0);
+    glColor3f(r * 0.35f, g * 0.35f, b * 0.35f); glLineWidth(7.0f); strokeCentered(s, 0.42);
+    glColor3f(r, g, b); glLineWidth(3.0f); strokeCentered(s, 0.42);
+    glPopMatrix(); glLineWidth(1.0f);
+}
 
-static void buildCourt() {
-    courtList = glGenLists(1);
-    glNewList(courtList, GL_COMPILE);
-    // surrounding floor
-    col(0.10, 0.09, 0.11); floorQuad(-WALL_X, WALL_ZB, WALL_X, WALL_ZF, -0.003);
-    // hardwood planks, tiled in 1 m pieces so the lighting looks right
-    const double HX = 7.5, Z0 = -1.575, Z1 = 14.0;
-    int np = (int)(2 * HX / 0.25);
-    for (int i = 0; i < np; i++) {
-        double x0 = -HX + i * 0.25, x1 = x0 + 0.25;
-        double s = 0.93 + 0.07 * sin(i * 12.9898) ; double r = 0.62 * s, g = 0.42 * s, b = 0.22 * s;
-        col(r, g, b);
-        for (double z = Z0; z < Z1; z += 1.0) floorQuad(x0, z, x1, std::min(z + 1.0, Z1));
-    }
-    // painted key
-    col(0.13, 0.27, 0.62);
-    for (double z = Z0; z < 4.225; z += 1.0) { floorQuad(-2.45, z, 2.45, std::min(z + 1.0, 4.225), 0.002); }
-    col(0.95, 0.95, 0.95);
+static void buildScene() {
+    sceneList = glGenLists(1);
+    glNewList(sceneList, GL_COMPILE);
+    const double HX = 7.5, Z0 = -1.575;
+    // ---- hardwood floor (semi transparent so the reflection shows through) ----
+    glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, texWood);
+    glColor4f(1, 1, 1, 0.84f);
+    for (double x = -WALL_X; x < WALL_X - 1e-9; x += 0.5)
+        for (double z = WALL_ZB; z < WALL_ZF - 1e-9; z += 0.5)
+            floorTile(x, z, std::min(x + 0.5, WALL_X), std::min(z + 0.5, WALL_ZF), 0, true);
+    glDisable(GL_TEXTURE_2D);
+    // ---- apron (out of bounds) and painted key ----
+    glColor4f(0.07f, 0.12f, 0.30f, 0.9f);
+    paintRect(-WALL_X, WALL_ZB, WALL_X, Z0, 0.002);
+    paintRect(-WALL_X, Z0, -HX, WALL_ZF, 0.002); paintRect(HX, Z0, WALL_X, WALL_ZF, 0.002);
+    glColor4f(0.10f, 0.26f, 0.68f, 0.78f); paintRect(-2.45, Z0, 2.45, 4.225, 0.003);
+    glColor4f(1.0f, 0.55f, 0.1f, 0.55f);                                              // centre circle
+    glBegin(GL_TRIANGLE_FAN); glNormal3d(0, 1, 0); glVertex3d(0, 0.003, 12.0);
+    for (int i = 0; i <= 48; i++) glVertex3d(1.8 * cos(2 * PI * i / 48), 0.003, 12.0 + 1.8 * sin(2 * PI * i / 48));
+    glEnd();
+    // ---- court lines ----
+    glColor4f(0.97f, 0.97f, 0.97f, 1.0f);
     const double W = 0.06;
-    stripe(-HX, Z0, HX, Z0, W);                        // baseline
-    stripe(-HX, Z0, -HX, Z1, W); stripe(HX, Z0, HX, Z1, W);   // side lines
-    stripe(-HX, Z1, HX, Z1, W);
-    stripe(-2.45, Z0, -2.45, 4.225, W); stripe(2.45, Z0, 2.45, 4.225, W);   // key
-    stripe(-2.45, 4.225, 2.45, 4.225, W);
-    arcStripe(0, 4.225, 1.8, 0, PI, W);                // free throw circle (outer half)
-    arcStripe(0, 4.225, 1.8, PI, 2 * PI, W, 24);
-    double a = acos(6.6 / 6.75);                       // three point line
+    stripe(-HX, Z0, HX, Z0, W); stripe(-HX, Z0, -HX, WALL_ZF, W); stripe(HX, Z0, HX, WALL_ZF, W);
+    stripe(-2.45, Z0, -2.45, 4.225, W); stripe(2.45, Z0, 2.45, 4.225, W); stripe(-2.45, 4.225, 2.45, 4.225, W);
+    stripe(-1.8, 4.225, 1.8, 4.225, W);
+    for (int i = 1; i <= 4; i++) { stripe(-2.45, 0.6 + i * 0.85, -2.65, 0.6 + i * 0.85, 0.05); stripe(2.45, 0.6 + i * 0.85, 2.65, 0.6 + i * 0.85, 0.05); }
+    arcStripe(0, 4.225, 1.8, 0, PI, W);
+    for (int i = 0; i < 12; i++) arcStripe(0, 4.225, 1.8, PI + i * PI / 12, PI + i * PI / 12 + PI / 24, W, 3);   // dashed half
+    double a = acos(6.6 / 6.75);
     stripe(-6.6, Z0, -6.6, 6.75 * sin(a), W); stripe(6.6, Z0, 6.6, 6.75 * sin(a), W);
     arcStripe(0, 0, 6.75, a, PI - a, W, 90);
-    arcStripe(0, 0, 0.6, 0, 2 * PI, W, 24);            // restricted area
-    // centre logo ring
-    col(0.95, 0.5, 0.1); arcStripe(0, 12.0, 1.8, 0, 2 * PI, 0.12, 48);
+    arcStripe(0, 0, 1.25, 0, PI, W, 24);
+    arcStripe(0, 12.0, 1.8, 0, 2 * PI, W, 48);
+    // ---- baseline floor logo ----
+    glDisable(GL_LIGHTING);
+    glPushMatrix(); glTranslated(0, 0.008, -2.6); glRotated(-90, 1, 0, 0);
+    glColor4f(1.0f, 0.6f, 0.15f, 0.95f); glLineWidth(9.0f); strokeCentered("KHALO", 0.95);
+    glPopMatrix(); glLineWidth(1.0f);
 
-    // walls
-    col(0.08, 0.10, 0.22);
+    // ---- arena shell: dark walls + ceiling, vertex colour gradient ----
+    const double AX = 17, AZ0 = -12, AZ1 = 21, AY = 14;
     glBegin(GL_QUADS);
-    glNormal3d(0, 0, 1); glVertex3d(-WALL_X, 0, WALL_ZB); glVertex3d(WALL_X, 0, WALL_ZB); glVertex3d(WALL_X, 9, WALL_ZB); glVertex3d(-WALL_X, 9, WALL_ZB);
-    glNormal3d(0, 0, -1); glVertex3d(-WALL_X, 0, WALL_ZF); glVertex3d(-WALL_X, 9, WALL_ZF); glVertex3d(WALL_X, 9, WALL_ZF); glVertex3d(WALL_X, 0, WALL_ZF);
-    glNormal3d(1, 0, 0); glVertex3d(-WALL_X, 0, WALL_ZB); glVertex3d(-WALL_X, 9, WALL_ZB); glVertex3d(-WALL_X, 9, WALL_ZF); glVertex3d(-WALL_X, 0, WALL_ZF);
-    glNormal3d(-1, 0, 0); glVertex3d(WALL_X, 0, WALL_ZB); glVertex3d(WALL_X, 0, WALL_ZF); glVertex3d(WALL_X, 9, WALL_ZF); glVertex3d(WALL_X, 9, WALL_ZB);
+    auto wallQ = [&](double x0, double z0, double x1, double z1) {
+        glColor3f(0.05f, 0.06f, 0.11f); glVertex3d(x0, 0, z0); glVertex3d(x1, 0, z1);
+        glColor3f(0.012f, 0.014f, 0.03f); glVertex3d(x1, AY, z1); glVertex3d(x0, AY, z0);
+    };
+    wallQ(-AX, AZ0, AX, AZ0); wallQ(AX, AZ1, -AX, AZ1); wallQ(-AX, AZ1, -AX, AZ0); wallQ(AX, AZ0, AX, AZ1);
+    glColor3f(0.01f, 0.012f, 0.025f);
+    glVertex3d(-AX, AY, AZ0); glVertex3d(AX, AY, AZ0); glVertex3d(AX, AY, AZ1); glVertex3d(-AX, AY, AZ1);
     glEnd();
-    col(0.95, 0.5, 0.1);                                // orange stripes on the walls
-    box(0, 1.3, WALL_ZB + 0.02, 24, 0.35, 0.04); box(0, 7.5, WALL_ZB + 0.02, 24, 0.2, 0.04);
-    box(-WALL_X + 0.02, 7.5, 5, 0.04, 0.2, 22); box(WALL_X - 0.02, 7.5, 5, 0.04, 0.2, 22);
-    // bleachers with a crowd
-    srand(7);
-    for (int side = -1; side <= 1; side += 2)
-        for (int r = 0; r < 6; r++) {
-            double x = side * (9.0 + r * 0.45), h = 0.45 + 0.45 * r;
-            col(0.22 + 0.03 * (r % 2), 0.24, 0.32);
-            box(x, h / 2, 4.5, 0.45, h, 17.0);
-            for (double z = -3.5; z <= 12.5; z += 0.62) {
-                if (rand() % 6 == 0) continue;
-                double cr = 0.3 + 0.7 * (rand() % 100) / 100.0, cg = 0.2 + 0.6 * (rand() % 100) / 100.0, cb = 0.2 + 0.7 * (rand() % 100) / 100.0;
-                col(cr, cg, cb); box(x, h + 0.28, z, 0.28, 0.4, 0.3);
-                col(0.9, 0.72, 0.58); sphere(x, h + 0.6, z, 0.14, 8);
-            }
+    // LED ribbon around the arena + ceiling lights
+    glColor3f(1.0f, 0.5f, 0.1f);
+    box(0, 8.2, AZ0 + 0.05, 2 * AX, 0.25, 0.05); box(-AX + 0.05, 8.2, 4.5, 0.05, 0.25, AZ1 - AZ0); box(AX - 0.05, 8.2, 4.5, 0.05, 0.25, AZ1 - AZ0);
+    for (int i = -1; i <= 1; i++)
+        for (int j = 0; j < 3; j++) {
+            glColor3f(1.0f, 0.96f, 0.86f); box(i * 6.0, AY - 0.15, -4 + j * 8.0, 1.8, 0.1, 0.7);
+            glColor3f(0.25f, 0.25f, 0.3f); box(i * 6.0, AY - 0.05, -4 + j * 8.0, 2.0, 0.1, 0.9);
         }
+    // ---- stands with crowd texture ----
+    glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, texCrowd);
+    glColor3f(0.58f, 0.58f, 0.66f);
+    glBegin(GL_QUADS);
+    // behind the baseline
+    glTexCoord2d(-16 / 17.6, 0); glVertex3d(-16, 0.95, WALL_ZB - 0.3);
+    glTexCoord2d(16 / 17.6, 0); glVertex3d(16, 0.95, WALL_ZB - 0.3);
+    glTexCoord2d(16 / 17.6, 1.35); glVertex3d(16, 7.6, -11.0);
+    glTexCoord2d(-16 / 17.6, 1.35); glVertex3d(-16, 7.6, -11.0);
+    // sides
+    for (int s = -1; s <= 1; s += 2) {
+        double xa = s * (WALL_X + 0.3), xb = s * 16.0;
+        glTexCoord2d(WALL_ZB / 17.6, 0); glVertex3d(xa, 0.95, WALL_ZB - 0.3);
+        glTexCoord2d(20.0 / 17.6, 0); glVertex3d(xa, 0.95, 20.0);
+        glTexCoord2d(20.0 / 17.6, 1.35); glVertex3d(xb, 7.6, 20.0);
+        glTexCoord2d(WALL_ZB / 17.6, 1.35); glVertex3d(xb, 7.6, WALL_ZB - 6.0);
+    }
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    // stand fronts (below the crowd, behind the boards)
+    glColor3f(0.04f, 0.05f, 0.09f);
+    box(0, 0.48, WALL_ZB - 0.32, 2 * 16, 0.96, 0.05);
+    box(-(WALL_X + 0.32), 0.48, 8, 0.05, 0.96, 24); box(WALL_X + 0.32, 0.48, 8, 0.05, 0.96, 24);
+    // ---- LED advertising boards ----
+    glColor3f(0.02f, 0.025f, 0.06f);
+    box(0, 0.45, WALL_ZB - 0.12, 2 * WALL_X + 0.4, 0.9, 0.2);
+    box(-WALL_X - 0.1, 0.45, 5.3, 0.2, 0.9, WALL_ZF - WALL_ZB + 0.2); box(WALL_X + 0.1, 0.45, 5.3, 0.2, 0.9, WALL_ZF - WALL_ZB + 0.2);
+    glColor3f(1.0f, 0.5f, 0.1f);
+    box(0, 0.905, WALL_ZB - 0.12, 2 * WALL_X + 0.4, 0.02, 0.21);
+    box(-WALL_X - 0.1, 0.905, 5.3, 0.21, 0.02, WALL_ZF - WALL_ZB + 0.2); box(WALL_X + 0.1, 0.905, 5.3, 0.21, 0.02, WALL_ZF - WALL_ZB + 0.2);
+    adText("KHALO ARENA", -5.4, 0.25, WALL_ZB - 0.01, 0, 1.0f, 0.6f, 0.15f);
+    adText("BASKETBALL SHOTS", 0, 0.25, WALL_ZB - 0.01, 0, 1.0f, 1.0f, 1.0f);
+    adText("C++  OPENGL", 5.4, 0.25, WALL_ZB - 0.01, 0, 0.3f, 0.7f, 1.0f);
+    const char* sideAds[4] = {"KHALO", "SWISH!", "3 POINTS", "OPENGL"};
+    for (int i = 0; i < 4; i++) {
+        float r = (i % 2) ? 1.0f : 1.0f, g = (i % 2) ? 1.0f : 0.6f, b = (i % 2) ? 1.0f : 0.15f;
+        adText(sideAds[i], -WALL_X + 0.01, 0.25, -1.0 + i * 4.0, 90, r, g, b);
+        adText(sideAds[(i + 2) % 4], WALL_X - 0.01, 0.25, -1.0 + i * 4.0, -90, r, g, b);
+    }
+    glEnable(GL_LIGHTING);
     glEndList();
 }
 
-static void ballRender() {                                  // unit orientation already applied
-    col(0.93, 0.45, 0.10); glutSolidSphere(BR, 28, 18);
-    glDisable(GL_LIGHTING); glLineWidth(2.0f); col(0.05, 0.05, 0.05);
-    double R = BR * 1.004;
-    for (int k = 0; k < 3; k++) {                           // two great circles + equator
-        glBegin(GL_LINE_LOOP);
-        for (int i = 0; i < 40; i++) {
-            double t = 2 * PI * i / 40, c = cos(t) * R, s = sin(t) * R;
-            if (k == 0) glVertex3d(c, s, 0); else if (k == 1) glVertex3d(0, c, s); else glVertex3d(c, 0, s);
-        }
-        glEnd();
-    }
-    for (int sgn = -1; sgn <= 1; sgn += 2) {                // curved side seams
-        double off = sgn * 0.5 * BR, rr = sqrt(R * R - off * off);
-        glBegin(GL_LINE_LOOP);
-        for (int i = 0; i < 40; i++) { double t = 2 * PI * i / 40; glVertex3d(off, rr * cos(t), rr * sin(t)); }
-        glEnd();
-    }
-    glLineWidth(1.0f); glEnable(GL_LIGHTING);
-}
 static void drawBall(double x, double y, double z, double ang, double ax, double az) {
     glPushMatrix(); glTranslated(x, y, z);
     glRotated(ang * 180.0 / PI, ax, 0, az);
-    ballRender(); glPopMatrix();
-}
-
-static void drawFigure(double x, double z, double yaw, double jy, const float jc[3], const float sc[3], int mode, double elDeg) {
-    glPushMatrix(); glTranslated(x, jy, z); glRotated(yaw, 0, 1, 0);
-    col(0.95, 0.95, 0.95); box(-0.1, 0.04, -0.05, 0.12, 0.08, 0.28); box(0.1, 0.04, -0.05, 0.12, 0.08, 0.28);   // shoes
-    col(0.86, 0.66, 0.50); limb(-0.1, 0.08, 0, -0.1, 0.62, 0, 0.055); limb(0.1, 0.08, 0, 0.1, 0.62, 0, 0.055);
-    col(sc[0], sc[1], sc[2]); box(0, 0.78, 0, 0.38, 0.3, 0.24);                                                   // shorts
-    col(jc[0], jc[1], jc[2]); box(0, 1.14, 0, 0.40, 0.46, 0.22);                                                  // jersey
-    col(0.86, 0.66, 0.50); sphere(0, 1.5, 0, 0.115, 16);
-    col(0.1, 0.07, 0.05); glPushMatrix(); glTranslated(0, 1.54, 0.02); glScaled(1, 0.7, 1); glutSolidSphere(0.12, 12, 8); glPopMatrix();
-    col(0.86, 0.66, 0.50);
-    double e = elDeg * PI / 180.0;
-    for (int s = -1; s <= 1; s += 2) {
-        double sx = s * 0.23, sy = 1.32;
-        if (mode == 0) limb(sx, sy, 0, s * 0.27, 0.85, 0, 0.045);
-        else if (mode == 1) limb(sx, sy, 0, s * 0.1, 1.4 + 0.5 * sin(e), -0.5 * cos(e), 0.045);
-        else limb(sx, sy, 0, s * 0.22, 2.05, -0.12, 0.045);
-    }
+    if (!gShadow) {
+        col(1, 1, 1);
+        glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, texBall);
+        GLfloat sp[] = {0.45f, 0.45f, 0.45f, 1}; glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, sp); glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 30);
+        gluSphere(ballQuad, BR, 36, 24);
+        GLfloat sp0[] = {0.18f, 0.18f, 0.18f, 1}; glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, sp0); glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 35);
+        glDisable(GL_TEXTURE_2D);
+    } else gluSphere(quad, BR, 16, 10);
     glPopMatrix();
 }
 
-static void blobShadow(double x, double z, double r, double a) {
-    glPushMatrix(); glTranslated(x, 0.006, z); glScaled(r, 1, r);
-    glBegin(GL_TRIANGLE_FAN); col(0, 0, 0, a); glVertex3d(0, 0, 0);
-    col(0, 0, 0, 0);
-    for (int i = 0; i <= 20; i++) glVertex3d(cos(2 * PI * i / 20), 0, sin(2 * PI * i / 20));
-    glEnd(); glPopMatrix();
-}
-
-static void drawHoop(double hx) {
-    // support pole, padded base and arm
-    col(0.30, 0.32, 0.36); box(0, 1.7, -1.35, 0.14, 3.4, 0.14);
-    col(0.75, 0.1, 0.1); box(0, 0.55, -1.35, 0.5, 1.1, 0.5);
-    col(0.30, 0.32, 0.36); box(hx * 0.5, 3.45, -0.9, std::max(0.14, fabs(hx) + 0.14), 0.12, 0.12);
-    box(hx, 3.45, -0.66, 0.12, 0.12, 0.5);
-    // backboard (glass look) + frame + target square
-    glPushMatrix(); glTranslated(hx, RIM_H + (BOARD_TOP - BOARD_BOT) / 2, BOARD_Z - BOARD_T / 2);
-    glScaled(2 * BOARD_HW, BOARD_TOP + BOARD_BOT, BOARD_T);
-    col(0.82, 0.9, 0.97, 0.78); glutSolidCube(1.0); glPopMatrix();
-    glDisable(GL_LIGHTING); glLineWidth(2.5f); col(0.95, 0.95, 0.95);
-    double bz = BOARD_Z + 0.003, x0 = hx - BOARD_HW, x1 = hx + BOARD_HW, y0 = RIM_H - BOARD_BOT, y1 = RIM_H + BOARD_TOP;
-    glBegin(GL_LINE_LOOP); glVertex3d(x0, y0, bz); glVertex3d(x1, y0, bz); glVertex3d(x1, y1, bz); glVertex3d(x0, y1, bz); glEnd();
-    col(0.9, 0.15, 0.1); glLineWidth(3.0f);
-    glBegin(GL_LINE_LOOP); glVertex3d(hx - 0.295, RIM_H, bz); glVertex3d(hx + 0.295, RIM_H, bz); glVertex3d(hx + 0.295, RIM_H + 0.45, bz); glVertex3d(hx - 0.295, RIM_H + 0.45, bz); glEnd();
-    glLineWidth(1.0f); glEnable(GL_LIGHTING);
-    // rim: torus lying flat, plus the bracket to the board
-    col(1.0, 0.42, 0.05);
-    glPushMatrix(); glTranslated(hx, RIM_H, 0); glRotated(90, 1, 0, 0); glutSolidTorus(TUBE, RIM_RAD, 12, 40); glPopMatrix();
-    box(hx, RIM_H, (BOARD_Z - RIM_RAD) / 2.0, 0.06, 0.025, -BOARD_Z - RIM_RAD);
+static void drawHoopStructure(double hx, bool withGlass) {
+    // stanchion: base, padding, pole, truss arms
+    col(0.09, 0.1, 0.14); box(0, 0.42, -2.35, 1.0, 0.84, 1.3);
+    col(0.12, 0.14, 0.24); box(0, 0.42, -1.68, 1.06, 0.86, 0.08);
+    col(1.0, 0.5, 0.1); box(0, 0.86, -2.35, 1.06, 0.04, 1.36); box(0, 0.42, -1.635, 1.06, 0.04, 0.02);
+    col(0.18, 0.19, 0.23); limbT(0, 0.84, -2.2, 0, 3.55, -2.2, 0.1, 0.09, 18);
+    col(0.12, 0.14, 0.24); limbT(0, 0.9, -2.2, 0, 2.1, -2.2, 0.15, 0.15, 18);
+    col(0.22, 0.23, 0.27);
+    limbT(0, 3.5, -2.2, hx, 3.48, -0.62, 0.065, 0.06);
+    limbT(0, 2.75, -2.2, hx, 3.0, -0.62, 0.05, 0.05);
+    limbT(hx, 3.0, -0.62, hx, 3.48, -0.62, 0.05, 0.05);
+    box(hx, RIM_H + 0.3, BOARD_Z - BOARD_T - 0.12, 0.6, 0.55, 0.12);              // mounting plate
+    // backboard frame (silver) + bottom padding
+    double yb = RIM_H - BOARD_BOT, yt = RIM_H + BOARD_TOP, zc = BOARD_Z - BOARD_T / 2;
+    col(0.78, 0.8, 0.84);
+    box(hx, yt - 0.02, zc, 2 * BOARD_HW, 0.04, BOARD_T + 0.01); box(hx, yb + 0.02, zc, 2 * BOARD_HW, 0.04, BOARD_T + 0.01);
+    box(hx - BOARD_HW + 0.02, (yt + yb) / 2, zc, 0.04, yt - yb, BOARD_T + 0.01); box(hx + BOARD_HW - 0.02, (yt + yb) / 2, zc, 0.04, yt - yb, BOARD_T + 0.01);
+    col(0.06, 0.06, 0.08); box(hx, yb - 0.04, zc, 2 * BOARD_HW + 0.04, 0.08, BOARD_T + 0.06);
+    // target square
+    col(0.92, 0.92, 0.95); double fz = BOARD_Z + 0.004;
+    box(hx, RIM_H + 0.0, fz, 0.59, 0.045, 0.006); box(hx, RIM_H + 0.45, fz, 0.59, 0.045, 0.006);
+    box(hx - 0.295, RIM_H + 0.225, fz, 0.045, 0.495, 0.006); box(hx + 0.295, RIM_H + 0.225, fz, 0.045, 0.495, 0.006);
+    // rim: torus + flange + braces
+    col(0.98, 0.38, 0.05);
+    GLfloat sp[] = {0.6f, 0.6f, 0.6f, 1}; if (!gShadow) { glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, sp); glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 60); }
+    glPushMatrix(); glTranslated(hx, RIM_H, 0); glRotated(90, 1, 0, 0); glutSolidTorus(TUBE, RIM_RAD, 14, 48); glPopMatrix();
+    box(hx, RIM_H - 0.03, BOARD_Z + 0.03, 0.2, 0.14, 0.05);
+    limbT(hx - 0.07, RIM_H, -RIM_RAD + 0.01, hx - 0.06, RIM_H - 0.04, BOARD_Z + 0.05, 0.014, 0.014, 8);
+    limbT(hx + 0.07, RIM_H, -RIM_RAD + 0.01, hx + 0.06, RIM_H - 0.04, BOARD_Z + 0.05, 0.014, 0.014, 8);
+    for (int i = 0; i < NN; i += 2) {                                               // net hooks
+        double a = 2 * PI * i / NN;
+        box(hx + RIM_RAD * cos(a), RIM_H - 0.018, RIM_RAD * sin(a), 0.012, 0.03, 0.012);
+    }
+    if (!gShadow) { GLfloat sp0[] = {0.18f, 0.18f, 0.18f, 1}; glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, sp0); glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 35); }
+    if (withGlass) {                                                                // tinted glass, drawn last
+        glDepthMask(GL_FALSE);
+        col(0.72, 0.85, 0.95, 0.26);
+        box(hx, (yt + yb) / 2, zc, 2 * BOARD_HW - 0.08, yt - yb - 0.08, BOARD_T * 0.6);
+        glDepthMask(GL_TRUE);
+    }
 }
 
 static void drawNet(double dx) {
-    glDisable(GL_LIGHTING); glLineWidth(1.4f); col(0.97, 0.97, 0.97);
+    glDisable(GL_LIGHTING); glLineWidth(1.8f);
     glPushMatrix(); glTranslated(dx, 0, 0);
-    for (int j = 0; j < NR; j++) {
-        glBegin(GL_LINE_LOOP); for (int i = 0; i < NN; i++) glVertex3d(net[j][i].x, net[j][i].y, net[j][i].z); glEnd();
-    }
     glBegin(GL_LINES);
     for (int j = 0; j + 1 < NR; j++)
         for (int i = 0; i < NN; i++) {
-            int k = (i + 1) % NN;
-            glVertex3d(net[j][i].x, net[j][i].y, net[j][i].z);
-            glVertex3d(net[j + 1][(j % 2) ? k : i].x, net[j + 1][(j % 2) ? k : i].y, net[j + 1][(j % 2) ? k : i].z);
-            glVertex3d(net[j][i].x, net[j][i].y, net[j][i].z);
-            glVertex3d(net[j + 1][(j % 2) ? i : k].x, net[j + 1][(j % 2) ? i : k].y, net[j + 1][(j % 2) ? i : k].z);
+            int k = (i + 1) % NN; double sh = 0.96 - 0.05 * j;
+            glColor4d(sh, sh, sh, 0.95);
+            glVertex3d(net[j][i].x, net[j][i].y, net[j][i].z); glVertex3d(net[j + 1][k].x, net[j + 1][k].y, net[j + 1][k].z);
+            glVertex3d(net[j][k].x, net[j][k].y, net[j][k].z); glVertex3d(net[j + 1][i].x, net[j + 1][i].y, net[j + 1][i].z);
         }
+    glEnd();
+    glBegin(GL_LINE_LOOP); glColor4d(0.85, 0.85, 0.88, 0.95);
+    for (int i = 0; i < NN; i++) glVertex3d(net[NR - 1][i].x, net[NR - 1][i].y, net[NR - 1][i].z);
     glEnd();
     glPopMatrix(); glLineWidth(1.0f); glEnable(GL_LIGHTING);
 }
@@ -597,214 +917,346 @@ static void drawPreview() {
     double ee = 4.0 * s * sin(elev * 0.9 + power * 0.37);
     double ep = 6.0 * s * cos(elev * 0.5 + power * 0.61 + heading);
     Ball b = launchBall(heading + eh, elev + ee, std::max(0.0, std::min(100.0, power + ep)));
-    Shot f; int steps = (int)(PREVIEW_TIME / DT), every = 36;
+    Shot f; int steps = (int)(PREVIEW_TIME / DT), every = 30;
     glDisable(GL_LIGHTING);
     for (int st = 1; st <= steps; st++) {
         stepBall(b, f, DT, hoopX);
         if (st % every == 0) {
-            double a = 1.0 - (double)st / steps * 0.65;
-            col(1.0, 1.0, 1.0, a);
-            glPushMatrix(); glTranslated(b.x, b.y, b.z); glutSolidSphere(0.035, 8, 6); glPopMatrix();
+            double a = 1.0 - (double)st / steps * 0.7;
+            glColor4d(1.0, 0.85, 0.35, a * 0.35); glPushMatrix(); glTranslated(b.x, b.y, b.z); glutSolidSphere(0.05, 10, 6); glPopMatrix();
+            glColor4d(1.0, 1.0, 1.0, a); glPushMatrix(); glTranslated(b.x, b.y, b.z); glutSolidSphere(0.028, 8, 6); glPopMatrix();
         }
     }
     glEnable(GL_LIGHTING);
 }
 
 static void drawSpots() {
+    glDisable(GL_LIGHTING);
     for (int i = 0; i < 3; i++) {
         double x = LV[level].dist[i] * sin(LV[level].ang[i] * PI / 180.0), z = LV[level].dist[i] * cos(LV[level].ang[i] * PI / 180.0);
-        glDisable(GL_LIGHTING);
-        if (i == spot) col(1.0, 0.9, 0.2, 0.95); else col(1, 1, 1, 0.55);
-        glBegin(GL_TRIANGLE_FAN); glVertex3d(x, 0.012, z);
-        for (int k = 0; k <= 24; k++) glVertex3d(x + 0.32 * cos(2 * PI * k / 24), 0.012, z + 0.32 * sin(2 * PI * k / 24));
+        bool sel = i == spot;
+        double pulse = sel ? 0.75 + 0.25 * sin(clockT * 5) : 0.45;
+        glBegin(GL_TRIANGLE_STRIP);
+        for (int k = 0; k <= 32; k++) {
+            double a = 2 * PI * k / 32;
+            if (sel) glColor4d(1.0, 0.75, 0.15, pulse); else glColor4d(1, 1, 1, pulse);
+            glVertex3d(x + 0.36 * cos(a), 0.01, z + 0.36 * sin(a));
+            glVertex3d(x + 0.28 * cos(a), 0.01, z + 0.28 * sin(a));
+        }
         glEnd();
-        col(0.05, 0.05, 0.1); char b[4]; snprintf(b, sizeof b, "%d", i + 1);
-        glRasterPos3d(x - 0.04, 0.02, z + 0.06); glutBitmapCharacter(GLUT_BITMAP_HELVETICA_18, b[0]);
-        glEnable(GL_LIGHTING);
+        char b[2] = {(char)('1' + i), 0};
+        glPushMatrix(); glTranslated(x, 0.012, z + 0.1); glRotated(-90, 1, 0, 0);
+        if (sel) glColor4d(1.0, 0.75, 0.15, 1); else glColor4d(1, 1, 1, 0.7);
+        glLineWidth(3.0f); strokeCentered(b, 0.22); glLineWidth(1.0f);
+        glPopMatrix();
     }
+    glEnable(GL_LIGHTING);
+}
+
+static void drawConfetti() {
+    glDisable(GL_LIGHTING);
+    glBegin(GL_QUADS);
+    for (const auto& p : confetti) {
+        double a = std::min(1.0, p.life), r = p.rot * PI / 180, c = cos(r) * 0.03, s = sin(r) * 0.03;
+        double sh = 0.75 + 0.25 * fabs(cos(r * 2));
+        glColor4d(p.c[0] * sh, p.c[1] * sh, p.c[2] * sh, a);
+        glVertex3d(p.x - c, p.y - s, p.z + s * 0.5); glVertex3d(p.x + s, p.y - c, p.z - c * 0.5);
+        glVertex3d(p.x + c, p.y + s, p.z - s * 0.5); glVertex3d(p.x - s, p.y + c, p.z + c * 0.5);
+    }
+    glEnd();
+    glEnable(GL_LIGHTING);
+}
+
+// ---- actors: everything that moves (also used for the reflection + shadow passes)
+static bool replayActive() { return replaying && !lastShot.empty(); }
+static int replayIndex() { return replayActive() ? std::min((int)replayT, (int)lastShot.size() - 1) : 0; }
+static double currentHoopX() { return replayActive() ? lastShot[replayIndex()].hx : hoopX; }
+
+static void drawActors() {
+    double dx, dz; aimDir(heading, dx, dz);
+    double yaw = atan2(-dx, -dz) * 180.0 / PI;
+    // shooter
+    PoseMode pm = P_HOLD; double jy = 0;
+    if (inFlight || (replayActive() && state == ST_PLAY)) { pm = P_SHOOT; if (shootAnim < 0.6) jy = 0.3 * sin(PI * shootAnim / 0.6); }
+    if (state == ST_OVER || state == ST_WIN || state == ST_CLEAR) pm = P_IDLE;
+    drawAthlete(spotX(), spotZ(), yaw, jy, SHOOTER, makePose(pm, shootAnim, elev));
+    // defender faces the shooter
+    double fx = spotX() - def.x, fz = spotZ() - def.z;
+    double dyaw = atan2(-fx, -fz) * 180.0 / PI;
+    drawAthlete(def.x, def.z, dyaw, def.jy, DEFENDER, makePose((def.armed || def.air) ? P_BLOCK : P_GUARD, 0, 0));
+    // ball
+    if (replayActive()) { const Frame& f = lastShot[replayIndex()]; drawBall(f.x, f.y, f.z, f.ang, f.ax, f.az); }
+    else if (inFlight) drawBall(ball.x, ball.y, ball.z, ball.ang, ball.ax, ball.az);
+    else if (state == ST_PLAY || state == ST_PAUSE || state == ST_MENU) drawBall(spotX() + dx * HOLD_FWD, HOLD_Y, spotZ() + dz * HOLD_FWD, 0, -dz, dx);
+}
+
+static void setLights() {
+    GLfloat l0p[] = {0.0f, 9.0f, 3.0f, 1.0f}, l0d[] = {1.0f, 0.95f, 0.86f, 1}, l0s[] = {0.7f, 0.7f, 0.65f, 1};
+    GLfloat l1p[] = {-2.0f, 6.0f, 16.0f, 1.0f}, l1d[] = {0.32f, 0.36f, 0.45f, 1};
+    GLfloat l2p[] = {0.3f, 0.6f, -1.0f, 0.0f}, l2d[] = {0.22f, 0.2f, 0.26f, 1};
+    glLightfv(GL_LIGHT0, GL_POSITION, l0p); glLightfv(GL_LIGHT0, GL_DIFFUSE, l0d); glLightfv(GL_LIGHT0, GL_SPECULAR, l0s);
+    glLightf(GL_LIGHT0, GL_CONSTANT_ATTENUATION, 0.55f); glLightf(GL_LIGHT0, GL_QUADRATIC_ATTENUATION, 0.0045f);
+    glLightfv(GL_LIGHT1, GL_POSITION, l1p); glLightfv(GL_LIGHT1, GL_DIFFUSE, l1d);
+    glLightfv(GL_LIGHT2, GL_POSITION, l2p); glLightfv(GL_LIGHT2, GL_DIFFUSE, l2d);
+}
+
+static void shadowMatrix(GLfloat m[16], const GLfloat lp[4]) {
+    const GLfloat pl[4] = {0, 1, 0, -0.004f};                    // plane y = 0.004
+    GLfloat dot = pl[0] * lp[0] + pl[1] * lp[1] + pl[2] * lp[2] + pl[3] * lp[3];
+    for (int c = 0; c < 4; c++)
+        for (int r = 0; r < 4; r++) m[c * 4 + r] = (r == c ? dot : 0) - lp[r] * pl[c];
 }
 
 static void setupCamera() {
-    double aspect = winW / (double)winH, fov = 52;
-    double ex, ey, ez, tx, ty, tz;
-    bool rp = replaying && !lastShot.empty();
+    double aspect = winW / (double)winH, fov = 50;
+    double e[3], t[3];
+    bool snap = false;
     if (state == ST_MENU) {
-        double t = glutGet(GLUT_ELAPSED_TIME) / 1000.0, a = 0.55 * sin(0.25 * t);
-        ex = 9.5 * sin(a); ey = 3.4 + 0.5 * sin(0.4 * t); ez = 9.5 * cos(a); tx = 0; ty = 2.4; tz = 0;
-    } else if (rp) {
+        double a = 0.6 * sin(0.18 * clockT);
+        e[0] = 9.0 * sin(a); e[1] = 3.2 + 0.6 * sin(0.3 * clockT); e[2] = 9.0 * cos(a) + 1.0; t[0] = 0; t[1] = 2.3; t[2] = 0;
+        snap = true;
+    } else if (replayActive()) {
         const Frame& s = lastShot[0];
         double dx = -s.x, dz = -s.z, l = sqrt(dx * dx + dz * dz); dx /= l; dz /= l;
-        double mx = s.x * 0.5, mz = s.z * 0.5, off = l * 0.9 + 2.5; fov = 46;
-        ex = mx + (-dz) * off; ez = mz + dx * off; ey = 2.2; tx = mx; ty = 2.5; tz = mz;
+        double mx = s.x * 0.5, mz = s.z * 0.5, off = l * 0.85 + 2.6; fov = 46;
+        e[0] = mx + (-dz) * off; e[2] = mz + dx * off; e[1] = 2.3; t[0] = mx; t[1] = 2.4; t[2] = mz;
     } else {
         double dx, dz; aimDir(heading * 0.7, dx, dz);
-        ex = spotX() - dx * 3.6; ez = spotZ() - dz * 3.6; ey = 3.9;
-        tx = ex + dx * 8.0; ty = 1.7; tz = ez + dz * 8.0;
+        e[0] = spotX() - dx * 3.6; e[2] = spotZ() - dz * 3.6; e[1] = 3.9;
+        t[0] = e[0] + dx * 8.0; t[1] = 1.75; t[2] = e[2] + dz * 8.0;
     }
-    glMatrixMode(GL_PROJECTION); glLoadIdentity(); gluPerspective(fov, aspect, 0.1, 80.0);
-    glMatrixMode(GL_MODELVIEW); glLoadIdentity(); gluLookAt(ex, ey, ez, tx, ty, tz, 0, 1, 0);
+    if (!camInit || snap) { for (int i = 0; i < 3; i++) { camE[i] = e[i]; camT[i] = t[i]; } camInit = true; }
+    else {
+        double k = 1.0 - exp(-6.0 * frameDt);
+        for (int i = 0; i < 3; i++) { camE[i] += (e[i] - camE[i]) * k; camT[i] += (t[i] - camT[i]) * k; }
+    }
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); gluPerspective(fov, aspect, 0.1, 90.0);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity(); gluLookAt(camE[0], camE[1], camE[2], camT[0], camT[1], camT[2], 0, 1, 0);
 }
 
 static void drawWorld() {
-    GLfloat l0p[] = {0.0f, 10.0f, 5.0f, 1.0f}, l0d[] = {0.85f, 0.8f, 0.72f, 1}, l0a[] = {0.34f, 0.34f, 0.40f, 1}, l0s[] = {0.35f, 0.35f, 0.35f, 1};
-    GLfloat l1p[] = {-3.0f, 6.0f, 14.0f, 1.0f}, l1d[] = {0.45f, 0.5f, 0.6f, 1};
-    glLightfv(GL_LIGHT0, GL_POSITION, l0p); glLightfv(GL_LIGHT0, GL_DIFFUSE, l0d); glLightfv(GL_LIGHT0, GL_AMBIENT, l0a); glLightfv(GL_LIGHT0, GL_SPECULAR, l0s);
-    glLightfv(GL_LIGHT1, GL_POSITION, l1p); glLightfv(GL_LIGHT1, GL_DIFFUSE, l1d);
-    glCallList(courtList);
+    double hx = currentHoopX(), netShift = hx - hoopX;
+    // 1) mirrored scene under the glossy floor
+    glPushMatrix(); glScaled(1, -1, 1); setLights(); glFrontFace(GL_CW);
+    drawHoopStructure(hx, false); drawActors(); drawNet(netShift);
+    glFrontFace(GL_CCW); glPopMatrix(); setLights();
+    // 2) static arena (floor is blended over the reflection)
+    glCallList(sceneList);
+    // 3) planar shadows (stencil: every pixel darkened once)
+    {
+        GLfloat lp[4] = {0.0f, 9.0f, 3.0f, 1.0f}, m[16]; shadowMatrix(m, lp);
+        glEnable(GL_STENCIL_TEST); glStencilFunc(GL_EQUAL, 0, 0xFF); glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
+        glDisable(GL_LIGHTING); glDepthMask(GL_FALSE);
+        glColor4f(0.0f, 0.0f, 0.02f, 0.45f); gShadow = true;
+        glPushMatrix(); glMultMatrixf(m); drawHoopStructure(hx, false); drawActors(); glPopMatrix();
+        gShadow = false; glDepthMask(GL_TRUE); glEnable(GL_LIGHTING); glDisable(GL_STENCIL_TEST);
+    }
     drawSpots();
-
-    bool rp = replaying && !lastShot.empty();
-    int ri = rp ? std::min((int)replayT, (int)lastShot.size() - 1) : 0;
-    double hx = rp ? lastShot[ri].hx : hoopX;
-    drawHoop(hx);
-
-    // players
     double dx, dz; aimDir(heading, dx, dz);
-    double yaw = atan2(-dx, -dz) * 180.0 / PI;
-    static const float blue[3] = {0.15f, 0.4f, 0.9f}, navy[3] = {0.08f, 0.1f, 0.3f}, red[3] = {0.85f, 0.15f, 0.15f}, dred[3] = {0.35f, 0.05f, 0.05f};
-    int pmode = (!inFlight && state != ST_OVER) ? 1 : 0;
-    if (inFlight) pmode = 2;
-    drawFigure(spotX(), spotZ(), yaw, 0, blue, navy, pmode, elev);
-    double ddx = -def.x + 0, ddz = -def.z + 0;
-    double dyaw = atan2(spotX() - def.x, spotZ() - def.z) * 180.0 / PI + 180.0;
-    (void)ddx; (void)ddz;
-    drawFigure(def.x, def.z, dyaw, def.jy, red, dred, (def.armed || def.air) ? 2 : 0, 0);
-
-    // ball
-    double bx = 0, by = 0, bz = 0, ba = 0, bax = 0, baz = 1; bool show = true;
-    if (rp) { bx = lastShot[ri].x; by = lastShot[ri].y; bz = lastShot[ri].z; ba = lastShot[ri].ang; bax = lastShot[ri].ax; baz = lastShot[ri].az; }
-    else if (inFlight) { bx = ball.x; by = ball.y; bz = ball.z; ba = ball.ang; bax = ball.ax; baz = ball.az; }
-    else if (state == ST_PLAY || state == ST_PAUSE || state == ST_MENU) {
-        double e = elev * PI / 180.0, hxx = spotX(), hzz = spotZ();
-        bx = hxx + dx * (0.5 * cos(e)) ; bz = hzz + dz * (0.5 * cos(e)); by = 1.4 + 0.5 * sin(e) + 0.1;
-        bax = 0; baz = 1; ba = 0;
-    } else show = false;
-
-    // shadows
-    glDisable(GL_LIGHTING); glDepthMask(GL_FALSE);
-    blobShadow(spotX(), spotZ(), 0.5, 0.45); blobShadow(def.x, def.z, 0.5, 0.4);
-    if (show) blobShadow(bx, bz, 0.16 + 0.04 * std::min(by, 4.0), std::max(0.15, 0.55 - by * 0.1));
-    glDepthMask(GL_TRUE); glEnable(GL_LIGHTING);
-
-    if (show) drawBall(bx, by, bz, ba, bax, baz);
-    if (rp) {                                                 // trail of recorded positions
-        glDisable(GL_LIGHTING); col(1.0, 0.9, 0.3, 0.8);
-        for (int i = 0; i <= ri; i += 2) { glPushMatrix(); glTranslated(lastShot[i].x, lastShot[i].y, lastShot[i].z); glutSolidSphere(0.025, 6, 4); glPopMatrix(); }
+    if (state == ST_PLAY && !inFlight && !replayActive()) {        // aim arrow on the floor
+        glDisable(GL_LIGHTING);
+        double sx = spotX() + dx * 0.45, sz = spotZ() + dz * 0.45, ex = spotX() + dx * 1.9, ez = spotZ() + dz * 1.9, px = -dz * 0.06, pz = dx * 0.06;
+        glBegin(GL_QUADS); glColor4d(1, 0.75, 0.15, 0.0); glVertex3d(sx - px, 0.012, sz - pz); glVertex3d(sx + px, 0.012, sz + pz);
+        glColor4d(1, 0.75, 0.15, 0.8); glVertex3d(ex + px, 0.012, ez + pz); glVertex3d(ex - px, 0.012, ez - pz); glEnd();
+        glBegin(GL_TRIANGLES); glVertex3d(ex - px * 3, 0.012, ez - pz * 3); glVertex3d(ex + px * 3, 0.012, ez + pz * 3); glVertex3d(ex + dx * 0.3, 0.012, ez + dz * 0.3); glEnd();
         glEnable(GL_LIGHTING);
     }
-    drawNet(rp ? lastShot[ri].hx - hoopX : 0.0);
-    if (previewOn && state == ST_PLAY && !inFlight && !rp) drawPreview();
-    if (state == ST_PLAY && !inFlight && !rp) {               // aim line on the floor
-        glDisable(GL_LIGHTING); col(1.0, 0.9, 0.2, 0.5); glLineWidth(2.0f);
-        glBegin(GL_LINES); glVertex3d(spotX(), 0.02, spotZ()); glVertex3d(spotX() + dx * 1.6, 0.02, spotZ() + dz * 1.6); glEnd();
-        glLineWidth(1.0f); glEnable(GL_LIGHTING);
+    // 4) real objects
+    drawHoopStructure(hx, false);
+    drawActors();
+    drawNet(netShift);
+    if (replayActive()) {
+        glDisable(GL_LIGHTING); int ri = replayIndex();
+        glLineWidth(3.0f); glBegin(GL_LINE_STRIP);
+        for (int i = 0; i <= ri; i++) { double a = 0.2 + 0.8 * i / (double)(ri + 1); glColor4d(1.0, 0.8, 0.25, a); glVertex3d(lastShot[i].x, lastShot[i].y, lastShot[i].z); }
+        glEnd(); glLineWidth(1.0f); glEnable(GL_LIGHTING);
     }
+    if (previewOn && state == ST_PLAY && !inFlight && !replayActive()) drawPreview();
+    drawConfetti();
+    drawHoopStructure(hx, true);                                  // glass last (transparent)
 }
 
-// ---- HUD (pixel coordinates) ---------------------------------------------------
-static void fillRect(double x, double y, double w, double h) {
-    glBegin(GL_QUADS); glVertex2d(x, y); glVertex2d(x + w, y); glVertex2d(x + w, y + h); glVertex2d(x, y + h); glEnd();
+// ======================================================================
+//  HUD (pixel coordinates)
+// ======================================================================
+static void roundRect(double x, double y, double w, double h, double r, const float top[4], const float bot[4], bool outline = false) {
+    glBegin(outline ? GL_LINE_LOOP : GL_POLYGON);
+    const double cx[4] = {x + w - r, x + r, x + r, x + w - r}, cy[4] = {y + h - r, y + h - r, y + r, y + r};
+    for (int c = 0; c < 4; c++)
+        for (int i = 0; i <= 6; i++) {
+            double a = (c * 90 + i * 15) * PI / 180, px = cx[c] + r * cos(a), py = cy[c] + r * sin(a), k = (py - y) / h;
+            glColor4f(bot[0] + (top[0] - bot[0]) * (float)k, bot[1] + (top[1] - bot[1]) * (float)k, bot[2] + (top[2] - bot[2]) * (float)k, bot[3] + (top[3] - bot[3]) * (float)k);
+            glVertex2d(px, py);
+        }
+    glEnd();
 }
-static void rectLine(double x, double y, double w, double h) {
-    glBegin(GL_LINE_LOOP); glVertex2d(x, y); glVertex2d(x + w, y); glVertex2d(x + w, y + h); glVertex2d(x, y + h); glEnd();
+static void panel(double x, double y, double w, double h, double r = 12) {
+    const float t[4] = {0.10f, 0.13f, 0.26f, 0.88f}, b[4] = {0.03f, 0.04f, 0.10f, 0.92f}, o[4] = {1.0f, 0.55f, 0.15f, 0.9f};
+    roundRect(x, y, w, h, r, t, b); glLineWidth(2.0f); roundRect(x, y, w, h, r, o, o, true); glLineWidth(1.0f);
 }
 static void text(double x, double y, const std::string& s, void* font = GLUT_BITMAP_HELVETICA_12) {
     glRasterPos2d(x, y); for (char c : s) glutBitmapCharacter(font, c);
 }
 static int textW(const std::string& s, void* font) { int w = 0; for (char c : s) w += glutBitmapWidth(font, c); return w; }
 static void textC(double cx, double y, const std::string& s, void* font = GLUT_BITMAP_HELVETICA_18) { text(cx - textW(s, font) / 2.0, y, s, font); }
-static void panel(double x, double y, double w, double h) {
-    col(0.02, 0.03, 0.08, 0.82); fillRect(x, y, w, h);
-    col(1.0, 0.55, 0.15, 1); glLineWidth(2); rectLine(x, y, w, h); glLineWidth(1);
+static void bigText(double cx, double y, double h, const std::string& s, const float c[3], float lw = 4.0f, void* font = GLUT_STROKE_ROMAN, double alpha = 1.0) {
+    glPushMatrix(); glTranslated(cx, y, 0);
+    glColor4d(0, 0, 0, 0.75 * alpha); glLineWidth(lw + 5); strokeCentered(s, h, font);
+    glColor4d(c[0], c[1], c[2], alpha); glLineWidth(lw); strokeCentered(s, h, font);
+    glPopMatrix(); glLineWidth(1.0f);
 }
 
 static void drawHUD() {
     char b[160];
-    col(0.04, 0.06, 0.16, 0.85); fillRect(0, winH - 58, winW, 58);
-    col(1.0, 0.55, 0.15); fillRect(0, winH - 60, winW, 3);
-    col(1, 1, 1);
-    snprintf(b, sizeof b, "SCORE  %d", score); text(18, winH - 26, b, GLUT_BITMAP_TIMES_ROMAN_24);
-    snprintf(b, sizeof b, "Goal %d / %d", levelScore, LV[level].target); text(20, winH - 47, b);
-    int tl = (int)ceil(std::max(0.0, timeLeft));
-    if (timeLeft < 10 && state == ST_PLAY) col(1, 0.4, 0.4);
-    snprintf(b, sizeof b, "%02d", tl); textC(winW / 2.0, winH - 30, b, GLUT_BITMAP_TIMES_ROMAN_24);
-    col(0.8, 0.85, 1); textC(winW / 2.0, winH - 49, "TIME", GLUT_BITMAP_HELVETICA_12);
-    col(1, 1, 1);
-    snprintf(b, sizeof b, "LEVEL %d / 5", level + 1); text(winW - 330, winH - 26, b, GLUT_BITMAP_HELVETICA_18);
-    snprintf(b, sizeof b, "STREAK %d     BEST %d", streak, best); text(winW - 330, winH - 47, b);
-    snprintf(b, sizeof b, "Shots %d  Made %d", shots, made); text(winW - 150, winH - 47, b);
-
-    // aim panel (bottom left)
-    col(0.04, 0.06, 0.16, 0.8); fillRect(14, 36, 250, 96);
-    col(1.0, 0.55, 0.15); rectLine(14, 36, 250, 96); col(1, 1, 1);
-    snprintf(b, sizeof b, "HEADING    %+.0f deg", heading); text(28, 110, b, GLUT_BITMAP_HELVETICA_18);
-    snprintf(b, sizeof b, "ELEVATION  %.0f deg", elev); text(28, 84, b, GLUT_BITMAP_HELVETICA_18);
-    snprintf(b, sizeof b, "SPOT %d   %.1f m   PREVIEW %s", spot + 1, LV[level].dist[spot], previewOn ? "ON" : "OFF +1");
-    text(28, 52, b);
-
-    // power meter (right side)
-    double mx = winW - 60, my = 150, mh = 260, mw = 26;
-    col(0.04, 0.06, 0.16, 0.8); fillRect(mx - 16, my - 36, mw + 32, mh + 76);
-    col(1.0, 0.55, 0.15); rectLine(mx - 16, my - 36, mw + 32, mh + 76);
-    col(0.15, 0.16, 0.22); fillRect(mx, my, mw, mh);
-    glBegin(GL_QUADS);
-    double fh = mh * power / 100.0;
-    col(0.2, 0.9, 0.3); glVertex2d(mx, my); glVertex2d(mx + mw, my);
-    col(1.0 * (power / 100.0) + 0.2, 0.9 - 0.7 * power / 100.0, 0.2); glVertex2d(mx + mw, my + fh); glVertex2d(mx, my + fh);
-    glEnd();
-    col(1, 1, 1); rectLine(mx, my, mw, mh);
-    textC(mx + mw / 2, my + mh + 14, "POWER", GLUT_BITMAP_HELVETICA_12);
-    snprintf(b, sizeof b, "%d%%", (int)(power + 0.5)); textC(mx + mw / 2, my - 22, b, GLUT_BITMAP_HELVETICA_18);
-
-    col(1, 1, 1, 0.9);
-    textC(winW / 2.0, 12, "LEFT/RIGHT heading   UP/DOWN elevation   W/S power   SPACE shoot   1-3 spot   T preview   V replay   P pause   R restart");
-
-    if (msgTimer > 0 && state == ST_PLAY) {
-        double a = std::min(1.0, msgTimer / 0.5);
-        col(0, 0, 0, 0.7 * a); textC(winW / 2.0 + 2, winH * 0.62 - 2, msg, GLUT_BITMAP_TIMES_ROMAN_24);
-        col(msgCol[0], msgCol[1], msgCol[2], a); textC(winW / 2.0, winH * 0.62, msg, GLUT_BITMAP_TIMES_ROMAN_24);
+    static const float white[3] = {1, 1, 1}, amber[3] = {1.0f, 0.72f, 0.15f}, red[3] = {1.0f, 0.3f, 0.25f};
+    // ---- scoreboard ----
+    double sw = 600, sh = 84, sx = winW / 2.0 - sw / 2, sy = winH - sh - 10;
+    panel(sx, sy, sw, sh, 14);
+    col(1, 1, 1, 0.12); glBegin(GL_LINES); glVertex2d(sx + 190, sy + 12); glVertex2d(sx + 190, sy + sh - 12); glVertex2d(sx + 410, sy + 12); glVertex2d(sx + 410, sy + sh - 12); glEnd();
+    col(0.7, 0.75, 0.9); textC(sx + 95, sy + sh - 22, "SCORE", GLUT_BITMAP_HELVETICA_12);
+    snprintf(b, sizeof b, "%d", score); bigText(sx + 95, sy + 14, 40, b, white, 4.0f);
+    {   // LED clock
+        const float lt[4] = {0.0f, 0.0f, 0.0f, 0.9f}; roundRect(sx + 215, sy + 10, 170, sh - 20, 8, lt, lt);
+        int tl = (int)ceil(std::max(0.0, timeLeft));
+        snprintf(b, sizeof b, "%d:%02d", tl / 60, tl % 60);
+        bool low = timeLeft < 10 && state == ST_PLAY;
+        double a = low ? 0.55 + 0.45 * fabs(sin(clockT * 6)) : 1.0;
+        bigText(sx + 300, sy + 22, 42, b, low ? red : amber, 4.5f, GLUT_STROKE_MONO_ROMAN, a);
     }
-    if (replaying) { col(1, 0.3, 0.3); textC(winW / 2.0, winH - 90, "SLOW-MOTION REPLAY", GLUT_BITMAP_HELVETICA_18); }
+    col(0.7, 0.75, 0.9); textC(sx + 505, sy + sh - 22, "LEVEL", GLUT_BITMAP_HELVETICA_12);
+    snprintf(b, sizeof b, "%d/5", level + 1); bigText(sx + 505, sy + 34, 26, b, white, 3.0f);
+    {   // goal progress bar
+        double bx = sx + 440, by = sy + 14, bw = 130, bh = 12, f = std::min(1.0, levelScore / (double)LV[level].target);
+        const float bg[4] = {0.15f, 0.17f, 0.28f, 1}; roundRect(bx, by, bw, bh, 6, bg, bg);
+        if (f > 0) { const float ft[4] = {1.0f, 0.75f, 0.25f, 1}, fb[4] = {0.95f, 0.45f, 0.08f, 1}; roundRect(bx, by, std::max(12.0, bw * f), bh, 6, ft, fb); }
+        snprintf(b, sizeof b, "%d / %d", levelScore, LV[level].target); col(1, 1, 1); textC(bx + bw / 2, by + 2, b, GLUT_BITMAP_HELVETICA_10);
+    }
+    // stats pill
+    {
+        const float t[4] = {0.03f, 0.04f, 0.1f, 0.75f};
+        snprintf(b, sizeof b, "STREAK %d     BEST %d     MADE %d/%d", streak, best, made, shots);
+        int w = textW(b, GLUT_BITMAP_HELVETICA_12) + 40; roundRect(winW / 2.0 - w / 2, sy - 30, w, 24, 12, t, t);
+        if (streak >= 3) col(1.0, 0.65, 0.2); else col(0.85, 0.88, 1.0);
+        textC(winW / 2.0, sy - 22, b, GLUT_BITMAP_HELVETICA_12);
+    }
+
+    // ---- aim widget (bottom left) ----
+    double ax = 18, ay = 46, aw = 300, ah = 160;
+    panel(ax, ay, aw, ah);
+    double cx = ax + 26, cy = ay + 34, R = 108;
+    glLineWidth(10.0f); glBegin(GL_LINE_STRIP);
+    for (int i = 0; i <= 45; i++) { double a = i * 2 * PI / 180; double k = i / 45.0; glColor4d(0.3 + 0.7 * k, 0.6 + 0.2 * (1 - k), 1.0 - 0.8 * k, 0.35); glVertex2d(cx + R * cos(a), cy + R * sin(a)); }
+    glEnd(); glLineWidth(1.0f);
+    col(1, 1, 1, 0.6);
+    glBegin(GL_LINES);
+    for (int d = 0; d <= 90; d += 15) { double a = d * PI / 180; glVertex2d(cx + (R - 12) * cos(a), cy + (R - 12) * sin(a)); glVertex2d(cx + (R + 7) * cos(a), cy + (R + 7) * sin(a)); }
+    glEnd();
+    {   double a = elev * PI / 180;
+        glLineWidth(4.0f); col(1.0, 0.65, 0.15); glBegin(GL_LINES); glVertex2d(cx, cy); glVertex2d(cx + (R + 4) * cos(a), cy + (R + 4) * sin(a)); glEnd(); glLineWidth(1.0f);
+        glBegin(GL_TRIANGLE_FAN); glVertex2d(cx, cy); for (int i = 0; i <= 16; i++) glVertex2d(cx + 7 * cos(i * PI / 8), cy + 7 * sin(i * PI / 8)); glEnd();
+    }
+    col(0.7, 0.75, 0.9); text(ax + 150, ay + ah - 30, "ELEVATION", GLUT_BITMAP_HELVETICA_12);
+    snprintf(b, sizeof b, "%d", (int)(elev + 0.5)); bigText(ax + 196, ay + ah - 66, 30, b, white, 3.0f);
+    col(0.7, 0.75, 0.9); text(ax + 150, ay + 74, "HEADING", GLUT_BITMAP_HELVETICA_12);
+    {   double hx0 = ax + 150, hx1 = ax + aw - 18, hy = ay + 58, m = hx0 + (hx1 - hx0) * (heading + 25) / 50.0;
+        const float bg[4] = {0.15f, 0.17f, 0.28f, 1}; roundRect(hx0, hy - 4, hx1 - hx0, 8, 4, bg, bg);
+        col(1, 1, 1, 0.5); glBegin(GL_LINES); glVertex2d((hx0 + hx1) / 2, hy - 8); glVertex2d((hx0 + hx1) / 2, hy + 8); glEnd();
+        col(1.0, 0.65, 0.15); glBegin(GL_TRIANGLE_FAN); glVertex2d(m, hy); for (int i = 0; i <= 16; i++) glVertex2d(m + 8 * cos(i * PI / 8), hy + 8 * sin(i * PI / 8)); glEnd();
+        snprintf(b, sizeof b, "%+d", (int)floor(heading + 0.5)); col(1, 1, 1); text(hx1 - 26, ay + 74, b, GLUT_BITMAP_HELVETICA_12);
+    }
+    snprintf(b, sizeof b, "SPOT %d  %.1fm   PREVIEW %s", spot + 1, LV[level].dist[spot], previewOn ? "ON" : "OFF (+1)");
+    col(0.85, 0.88, 1.0); text(ax + 150, ay + 22, b, GLUT_BITMAP_HELVETICA_10);
+
+    // ---- power meter (right) ----
+    double pw = 74, ph = 300, px = winW - pw - 18, py = 46;
+    panel(px, py, pw, ph);
+    double bx = px + 24, by = py + 46, bw = 26, bh = ph - 92;
+    const float bg[4] = {0.12f, 0.14f, 0.24f, 1}; roundRect(bx, by, bw, bh, 8, bg, bg);
+    double fh = bh * power / 100.0;
+    if (fh > 2) {
+        glBegin(GL_QUAD_STRIP);
+        for (int i = 0; i <= 10; i++) {
+            double k = i / 10.0, yy = by + fh * k, pk = power / 100.0 * k;
+            glColor4d(std::min(1.0, 0.2 + 1.6 * pk), std::min(1.0, 1.7 - 1.5 * pk), 0.2, 1);
+            glVertex2d(bx + 2, yy); glVertex2d(bx + bw - 2, yy);
+        }
+        glEnd();
+    }
+    col(1, 1, 1, 0.35); glBegin(GL_LINES);
+    for (int i = 1; i < 10; i++) { double yy = by + bh * i / 10.0; glVertex2d(bx - 6, yy); glVertex2d(bx, yy); }
+    glEnd();
+    col(0.7, 0.75, 0.9); textC(px + pw / 2, py + ph - 26, "POWER", GLUT_BITMAP_HELVETICA_12);
+    snprintf(b, sizeof b, "%d%%", (int)(power + 0.5)); col(1, 1, 1); textC(px + pw / 2, py + 18, b, GLUT_BITMAP_HELVETICA_18);
+
+    // ---- controls hint ----
+    {
+        const float t[4] = {0.02f, 0.03f, 0.08f, 0.65f};
+        const char* h = "LEFT/RIGHT heading   UP/DOWN elevation   W/S power   SPACE shoot   1-3 spot   T preview   V replay   P pause   R restart";
+        int w = textW(h, GLUT_BITMAP_HELVETICA_12) + 30; roundRect(winW / 2.0 - w / 2, 8, w, 24, 12, t, t);
+        col(0.85, 0.88, 1.0, 0.95); textC(winW / 2.0, 15, h, GLUT_BITMAP_HELVETICA_12);
+    }
+    // ---- big messages ----
+    if (msgTimer > 0 && state == ST_PLAY) {
+        double age = 1.8 - msgTimer, s = 1.0 + 0.5 * exp(-age * 9.0), a = std::min(1.0, msgTimer / 0.4);
+        glPushMatrix(); glTranslated(winW / 2.0, winH * 0.44, 0); glScaled(s, s, 1);
+        bigText(0, 0, 58, msg, msgCol, 6.0f, GLUT_STROKE_ROMAN, a);
+        glPopMatrix();
+    }
+    if (replayActive()) {
+        const float t[4] = {0.75f, 0.08f, 0.1f, 0.9f};
+        roundRect(winW / 2.0 - 110, sy - 66, 220, 28, 14, t, t);
+        if (fmod(clockT, 1.0) < 0.6) { col(1, 1, 1); glBegin(GL_TRIANGLE_FAN); glVertex2d(winW / 2.0 - 86, sy - 52); for (int i = 0; i <= 16; i++) glVertex2d(winW / 2.0 - 86 + 6 * cos(i * PI / 8), sy - 52 + 6 * sin(i * PI / 8)); glEnd(); }
+        col(1, 1, 1); textC(winW / 2.0 + 10, sy - 58, "REPLAY  x0.25", GLUT_BITMAP_HELVETICA_18);
+    }
 }
 
 static void drawOverlay() {
     char b[160];
-    double pw = 560, ph = 380, px = winW / 2.0 - pw / 2, py = winH / 2.0 - ph / 2;
+    static const float orange[3] = {1.0f, 0.6f, 0.15f}, white[3] = {1, 1, 1}, green[3] = {0.4f, 1.0f, 0.5f}, gold[3] = {1.0f, 0.85f, 0.25f}, red[3] = {1.0f, 0.35f, 0.3f};
     if (state == ST_MENU) {
-        panel(px, py, pw, ph);
-        col(1.0, 0.65, 0.2); textC(winW / 2.0, py + ph - 48, "BASKETBALL SHOTS 3D", GLUT_BITMAP_TIMES_ROMAN_24);
-        col(1, 1, 1);
-        const char* l[] = {"Aim with two angles: heading (around Y) and elevation (around X),",
-                           "set the power, then shoot the ball through the hoop.",
-                           "LEFT / RIGHT - heading        UP / DOWN - elevation",
-                           "W / S - power                SPACE - shoot",
-                           "1 / 2 / 3 - shooting spot (far spots give a bonus)",
-                           "T - trajectory preview (off = bonus)     V - replay",
-                           "P - pause        R - restart        ESC - quit",
-                           "Swish = 3, bank shot = 2, rim-in = 1  (+ bonuses)",
-                           "Watch the defender - a higher arc beats a block.",
-                           "5 levels: reach the goal before the clock runs out."};
-        for (int i = 0; i < 10; i++) text(px + 36, py + ph - 90 - i * 24, l[i], GLUT_BITMAP_HELVETICA_12);
-        col(1, 0.95, 0.3); textC(winW / 2.0, py + 22, "Press SPACE to start", GLUT_BITMAP_HELVETICA_18);
+        const float shade[4] = {0, 0, 0, 0.35f}; roundRect(-10, -10, winW + 20, winH + 20, 1, shade, shade);
+        double pw = 640, ph = 430, px = winW / 2.0 - pw / 2, py = winH / 2.0 - ph / 2 - 10;
+        panel(px, py, pw, ph, 18);
+        bigText(winW / 2.0, py + ph - 72, 46, "BASKETBALL SHOTS", orange, 5.0f);
+        bigText(winW / 2.0, py + ph - 112, 26, "3D ARENA", white, 3.0f);
+        const char* l[][2] = {{"LEFT / RIGHT", "aim heading"}, {"UP / DOWN", "elevation"}, {"W / S", "power"}, {"SPACE", "shoot"},
+                              {"1 / 2 / 3", "shooting spot"}, {"T", "trajectory preview"}, {"V", "slow-motion replay"}, {"P / R", "pause / restart"}};
+        for (int i = 0; i < 8; i++) {
+            double x = px + 70 + (i % 2) * 280, y = py + ph - 165 - (i / 2) * 34;
+            const float kt[4] = {0.2f, 0.24f, 0.4f, 1}; roundRect(x - 8, y - 8, textW(l[i][0], GLUT_BITMAP_HELVETICA_12) + 16, 24, 6, kt, kt);
+            col(1, 0.8, 0.4); text(x, y, l[i][0], GLUT_BITMAP_HELVETICA_12);
+            col(0.9, 0.92, 1.0); text(x + textW(l[i][0], GLUT_BITMAP_HELVETICA_12) + 18, y, l[i][1], GLUT_BITMAP_HELVETICA_12);
+        }
+        col(0.8, 0.83, 0.95);
+        textC(winW / 2.0, py + 104, "Swish 3  -  Bank 2  -  Rim-in 1   (+1 far spot, +1 no preview, +1 hot streak)", GLUT_BITMAP_HELVETICA_12);
+        textC(winW / 2.0, py + 82, "5 levels. Beat the defender with a high arc and reach the goal before time runs out.", GLUT_BITMAP_HELVETICA_12);
+        double a = 0.55 + 0.45 * fabs(sin(clockT * 3));
+        bigText(winW / 2.0, py + 30, 26, "PRESS SPACE TO START", gold, 3.0f, GLUT_STROKE_ROMAN, a);
     } else if (state == ST_PAUSE) {
-        panel(winW / 2.0 - 200, winH / 2.0 - 50, 400, 100);
-        col(1, 1, 1); textC(winW / 2.0, winH / 2.0 + 10, "PAUSED", GLUT_BITMAP_TIMES_ROMAN_24);
-        textC(winW / 2.0, winH / 2.0 - 25, "Press P to continue");
+        const float shade[4] = {0, 0, 0, 0.45f}; roundRect(-10, -10, winW + 20, winH + 20, 1, shade, shade);
+        panel(winW / 2.0 - 200, winH / 2.0 - 70, 400, 140, 18);
+        bigText(winW / 2.0, winH / 2.0 + 2, 44, "PAUSED", white, 5.0f);
+        col(0.85, 0.88, 1.0); textC(winW / 2.0, winH / 2.0 - 45, "Press P to continue", GLUT_BITMAP_HELVETICA_18);
     } else if (state == ST_CLEAR || state == ST_OVER || state == ST_WIN) {
-        px = 40; py = winH / 2.0 - ph / 2; pw = 480;
-        panel(px, py, pw, ph);
-        if (state == ST_CLEAR) { col(0.4, 1, 0.4); textC(px + pw / 2, py + ph - 48, "LEVEL CLEARED!", GLUT_BITMAP_TIMES_ROMAN_24); }
-        else if (state == ST_WIN) { col(1, 0.85, 0.2); textC(px + pw / 2, py + ph - 48, "YOU WIN! ALL 5 LEVELS", GLUT_BITMAP_TIMES_ROMAN_24); }
-        else { col(1, 0.4, 0.4); textC(px + pw / 2, py + ph - 48, "GAME OVER", GLUT_BITMAP_TIMES_ROMAN_24); }
-        col(1, 1, 1);
-        int y = (int)(py + ph - 95);
-        snprintf(b, sizeof b, "Level reached: %d / 5", level + 1); text(px + 40, y, b, GLUT_BITMAP_HELVETICA_18); y -= 30;
-        snprintf(b, sizeof b, "Score: %d      Best: %d", score, best); text(px + 40, y, b, GLUT_BITMAP_HELVETICA_18); y -= 30;
-        snprintf(b, sizeof b, "Shots: %d   Made: %d   Accuracy: %d%%", shots, made, shots ? made * 100 / shots : 0); text(px + 40, y, b, GLUT_BITMAP_HELVETICA_18); y -= 30;
-        snprintf(b, sizeof b, "Swish: %d   Bank: %d   Rim-in: %d", nSwish, nBank, nRim); text(px + 40, y, b, GLUT_BITMAP_HELVETICA_18); y -= 30;
-        snprintf(b, sizeof b, "Blocked: %d   Best streak: %d", nBlock, bestStreak); text(px + 40, y, b, GLUT_BITMAP_HELVETICA_18); y -= 30;
-        if (score >= best && score > 0) { col(1, 0.9, 0.3); text(px + 40, y, "NEW BEST SCORE!", GLUT_BITMAP_HELVETICA_18); }
-        col(1, 0.95, 0.3); textC(px + pw / 2, py + 24, state == ST_CLEAR ? "SPACE - next level      R - restart" : "SPACE / R - play again");
+        double pw = 480, ph = 430, px = 40, py = winH / 2.0 - ph / 2 - 20;
+        panel(px, py, pw, ph, 18);
+        if (state == ST_CLEAR) bigText(px + pw / 2, py + ph - 70, 40, "LEVEL CLEARED", green, 5.0f);
+        else if (state == ST_WIN) bigText(px + pw / 2, py + ph - 70, 40, "CHAMPION!", gold, 5.0f);
+        else bigText(px + pw / 2, py + ph - 70, 40, "GAME OVER", red, 5.0f);
+        const char* lab[6] = {"LEVEL", "SCORE", "BEST", "ACCURACY", "SWISH / BANK / RIM", "BLOCKED / STREAK"};
+        char val[6][48];
+        snprintf(val[0], 48, "%d / 5", level + 1); snprintf(val[1], 48, "%d", score); snprintf(val[2], 48, "%d", best);
+        snprintf(val[3], 48, "%d%%  (%d/%d)", shots ? made * 100 / shots : 0, made, shots);
+        snprintf(val[4], 48, "%d / %d / %d", nSwish, nBank, nRim); snprintf(val[5], 48, "%d / %d", nBlock, bestStreak);
+        for (int i = 0; i < 6; i++) {
+            double y = py + ph - 128 - i * 38;
+            const float rt[4] = {1, 1, 1, (i % 2) ? 0.0f : 0.05f}; roundRect(px + 24, y - 12, pw - 48, 34, 8, rt, rt);
+            col(0.7, 0.75, 0.9); text(px + 40, y, lab[i], GLUT_BITMAP_HELVETICA_12);
+            col(1, 1, 1); text(px + pw - 40 - textW(val[i], GLUT_BITMAP_HELVETICA_18), y - 2, val[i], GLUT_BITMAP_HELVETICA_18);
+        }
+        if (score >= best && score > 0) bigText(px + pw / 2, py + 72, 22, "NEW BEST SCORE!", gold, 2.5f);
+        snprintf(b, sizeof b, "%s", state == ST_CLEAR ? "SPACE - next level      R - restart" : "SPACE / R - play again");
+        col(1, 0.85, 0.4); textC(px + pw / 2, py + 28, b, GLUT_BITMAP_HELVETICA_18);
     }
 }
 
@@ -812,17 +1264,24 @@ static void drawOverlay() {
 //  GLUT CALLBACKS
 // ======================================================================
 static void display() {
-    glClearColor(0.03, 0.04, 0.08, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glClearColor(0.012f, 0.014f, 0.03f, 1); glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     glViewport(0, 0, winW, winH);
-    glEnable(GL_DEPTH_TEST); glEnable(GL_LIGHTING); glEnable(GL_LIGHT0); glEnable(GL_LIGHT1);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
+    glEnable(GL_LIGHTING); glEnable(GL_LIGHT0); glEnable(GL_LIGHT1); glEnable(GL_LIGHT2);
+    GLfloat amb[] = {0.24f, 0.24f, 0.3f, 1}; glLightModelfv(GL_LIGHT_MODEL_AMBIENT, amb);
     glEnable(GL_NORMALIZE); glEnable(GL_COLOR_MATERIAL); glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glEnable(GL_LINE_SMOOTH); glShadeModel(GL_SMOOTH);
+    glEnable(GL_LINE_SMOOTH); glHint(GL_LINE_SMOOTH_HINT, GL_NICEST); glShadeModel(GL_SMOOTH);
+    glEnable(GL_MULTISAMPLE);
     GLfloat spec[] = {0.18f, 0.18f, 0.18f, 1}; glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, spec); glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 35);
+    glEnable(GL_FOG); glFogi(GL_FOG_MODE, GL_LINEAR); glFogf(GL_FOG_START, 16.0f); glFogf(GL_FOG_END, 46.0f);
+    GLfloat fogc[] = {0.012f, 0.014f, 0.03f, 1}; glFogfv(GL_FOG_COLOR, fogc);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
     setupCamera();
     drawWorld();
     // 2D overlay
-    glDisable(GL_LIGHTING); glDisable(GL_DEPTH_TEST);
+    glDisable(GL_FOG); glDisable(GL_LIGHTING); glDisable(GL_DEPTH_TEST);
     glMatrixMode(GL_PROJECTION); glLoadIdentity(); gluOrtho2D(0, winW, 0, winH);
     glMatrixMode(GL_MODELVIEW); glLoadIdentity();
     drawHUD(); drawOverlay();
@@ -834,19 +1293,20 @@ static void tick(int) {
     int now = glutGet(GLUT_ELAPSED_TIME);
     double dt = (now - lastMs) / 1000.0; lastMs = now;
     if (dt > 0.05) dt = 0.05;
+    frameDt = dt; clockT += dt;
     if (demo) {                                               // --demo: autoplay for screenshots
         demoT += dt;
         if (state == ST_MENU && demoT > 1.0) startGame();
         if (state == ST_PLAY && !inFlight && !replaying && demoT > 2.5 && shots == 0) {
             bool found = false;
             for (int e = 48; e <= 62 && !found; e++) for (int p = 20; p <= 70 && !found; p++) {
-                Ball b = launchBall(0, e, p); Shot f;
-                for (int st = 0; st < 3600 && !f.scored && b.y > 0.1; st++) stepBall(b, f, DT, 0.0);
+                Ball bb = launchBall(0, e, p); Shot f;
+                for (int st = 0; st < 3600 && !f.scored && bb.y > 0.1; st++) stepBall(bb, f, DT, 0.0);
                 if (f.scored && !f.rim && !f.board) { elev = e; power = p; found = true; }
             }
             shoot();
         }
-        if (demoPhase == 0 && shots == 1 && !inFlight && state == ST_PLAY) { demoPhase = 1; startReplay(); }
+        if (demoPhase == 0 && shots == 1 && !inFlight && state == ST_PLAY && demoT > 6.0) { demoPhase = 1; startReplay(); }
     }
     update(dt);
     glutPostRedisplay();
@@ -902,12 +1362,15 @@ int main() {   // headless physics check: which elevation/power combinations sco
 int main(int argc, char** argv) {
     glutInit(&argc, argv);
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--demo")) demo = true;
-    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH | GLUT_MULTISAMPLE);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGBA | GLUT_DEPTH | GLUT_STENCIL | GLUT_MULTISAMPLE);
     glutInitWindowSize(winW, winH);
     glutCreateWindow("Basketball Shots 3D");
     glutIgnoreKeyRepeat(1);
-    quad = gluNewQuadric();
-    loadBest(); startLevel(0); buildCourt();
+    quad = gluNewQuadric(); gluQuadricNormals(quad, GLU_SMOOTH);
+    ballQuad = gluNewQuadric(); gluQuadricNormals(ballQuad, GLU_SMOOTH); gluQuadricTexture(ballQuad, GL_TRUE);
+    srand(12345);
+    makeWood(); makeBallTex(); makeCrowd();
+    loadBest(); startLevel(0); buildScene();
     glutDisplayFunc(display); glutReshapeFunc(reshape);
     glutKeyboardFunc(keyboard); glutKeyboardUpFunc(keyboardUp);
     glutSpecialFunc(special); glutSpecialUpFunc(specialUp);
