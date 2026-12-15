@@ -114,6 +114,12 @@ static int    winW = 1000, winH = 750;
 static GLuint bgList = 0, floorList = 0;
 static bool   demo = false; static double demoT = 0; static int demoPhase = 0;
 static double gAlpha = 1.0;                      // global alpha (reflections)
+// shot cinematics: zoom/pan camera, slow motion, shake, motion blur (M toggles)
+static bool   cineOn = true;
+static double timeScale = 1, slowHold = 0, shakeAmp = 0, shakeT = 0, flashA = 0, barsA = 0, blurAmt = 0;
+static double camX = 400, camY = 300, camZ = 1, camRot = 0;   // look-at point, zoom, tilt (degrees)
+static int    vpX = 0, vpY = 0, vpW = 1000, vpH = 750;        // letterboxed viewport in window pixels
+static GLuint blurTex = 0; static int blurTW = 0, blurTH = 0; static bool blurValid = false;
 
 // net (Verlet spring-mass chain)
 static const int NX = 7, NY = 6;
@@ -450,6 +456,7 @@ static void onScore() {
     setMsg(buf, 1.0f, 0.75f, 0.15f);
     Hoop h = getHoop(hoopDy);
     spawnConfetti((h.lx + h.rx) / 2, h.rimY + 6, k == K_RIMIN ? 50 : 110);
+    slowHold = 0.6; flashA = 0.35; shakeAmp = std::max(shakeAmp, 5.0);
 }
 
 static void endShot() {
@@ -464,9 +471,12 @@ static void endShot() {
 }
 
 static void flightStep(const Hoop& h) {
+    double v0x = ball.vx, v0y = ball.vy;
     stepBall(ball, shot, DT, h);
     int c = netStep(h, &ball);
     if (c > 0) { ball.vx *= exp(-5.0 * DT); ball.vy *= exp(-2.2 * DT); }
+    double dvx = ball.vx - v0x, dvy = ball.vy - v0y + G * DT, dv = sqrt(dvx * dvx + dvy * dvy);
+    if (dv > 120) shakeAmp = std::max(shakeAmp, std::min(9.0, dv * 0.018));   // impact -> camera shake
     defenderBlock(ball, shot);
     shotTime += DT;
     if ((stepCount++ & 3) == 0) { Frame fr = {ball.x, ball.y, ball.ang, hoopDy}; rec.push_back(fr); }
@@ -488,8 +498,45 @@ static void updateConfetti(double dt) {
     confetti.erase(std::remove_if(confetti.begin(), confetti.end(), [](const Particle& p) { return p.life <= 0; }), confetti.end());
 }
 
+// cinematic camera target: chase the ball, then zoom in on the rim as it arrives
+static void updateCamera(double dt) {
+    double tx = 400, ty = 300, tz = 1, tr = 0;
+    if (cineOn && inFlight && state == ST_PLAY && !replaying) {
+        Hoop h = getHoop(hoopDy);
+        double rx = (h.lx + h.rx) / 2, ry = h.rimY;
+        double dx = ball.x - rx, dy = ball.y - ry, d = sqrt(dx * dx + dy * dy);
+        double w = std::max(0.0, std::min(1.0, (300 - d) / 200)); w = w * w * (3 - 2 * w);
+        double chx = ball.x + (rx - ball.x) * 0.3 + ball.vx * 0.12, chy = ball.y + (ry - ball.y) * 0.2;
+        tx = chx + (rx - 20 - chx) * w; ty = chy + (ry - 10 - chy) * w;
+        tz = 1.55 + 0.75 * w;
+        tr = -2.5 * (1 - w) + 1.5 * w;                           // slight dutch tilt
+    }
+    double k = 1.0 - exp(-(inFlight ? 6.0 : 4.0) * dt);
+    camX += (tx - camX) * k; camY += (ty - camY) * k; camZ += (tz - camZ) * k; camRot += (tr - camRot) * k;
+    double hw = 400 / camZ + 12, hh = 300 / camZ + 12;          // keep the view inside the gym
+    camX = std::max(hw, std::min(W - hw, camX)); camY = std::max(hh, std::min(H - hh, camY));
+}
+
 static void update(double dt) {
     if (msgTimer > 0) msgTimer -= dt;
+    // ---- shot cinematics (real time) ----
+    {
+        bool cine = cineOn && inFlight && state == ST_PLAY && !replaying;
+        double ts = 1.0;
+        if (cine) {
+            Hoop h = getHoop(hoopDy);
+            double dx = ball.x - (h.lx + h.rx) / 2, dy = ball.y - h.rimY;
+            if ((sqrt(dx * dx + dy * dy) < 75 && ball.vy < 60) || slowHold > 0) ts = 0.3;   // bullet time at the rim
+        }
+        if (slowHold > 0) slowHold -= dt;
+        timeScale += (ts - timeScale) * (1.0 - exp(-10.0 * dt));
+        if (!inFlight) timeScale = 1.0;
+        shakeAmp *= exp(-7.0 * dt); flashA *= exp(-5.0 * dt); shakeT += dt;
+        barsA += ((cine ? 1.0 : 0.0) - barsA) * (1.0 - exp(-5.0 * dt));
+        blurAmt += ((cine ? 0.5 : 0.0) - blurAmt) * (1.0 - exp(-(cine ? 5.0 : 14.0) * dt));
+        if (state != ST_PAUSE) updateCamera(dt);
+        dt *= timeScale;                                          // the game runs slower in bullet time
+    }
 
     if (state == ST_PLAY && !inFlight && !replaying) {
         if (keyUp) angleDeg += 40 * dt;
@@ -997,6 +1044,20 @@ static void drawScene() {
         glEnd(); glLineWidth(1);
     }
     if (previewOn && state == ST_PLAY && !inFlight && !rp) drawPreview(h);
+    if (inFlight && !rp && rec.size() > 1) {                  // glowing streak behind the ball
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        int n = (int)rec.size(), first = std::max(0, n - 20);
+        for (int pass = 0; pass < 2; pass++) {
+            glLineWidth(pass ? 3.5f : 10.0f); glBegin(GL_LINE_STRIP);
+            for (int i = first; i < n; i++) {
+                double a = (i - first + 1) / (double)(n - first + 1);
+                if (pass) col(1.0, 0.95, 0.8, a * 0.8); else col(1.0, 0.5, 0.1, a * 0.35);
+                glVertex2d(rec[i].x, rec[i].y);
+            }
+            glVertex2d(ball.x, ball.y); glEnd();
+        }
+        glLineWidth(1); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
     // confetti
     glBegin(GL_QUADS);
     for (const auto& p : confetti) {
@@ -1078,7 +1139,8 @@ static void drawHUD() {
     // controls hint
     {
         const float t[4] = {0.05f, 0.04f, 0.08f, 0.6f};
-        const char* hh = "UP/DOWN angle   LEFT/RIGHT power   SPACE shoot   1-3 spot   T preview   V replay   P pause   R restart";
+        char hh[160];
+        snprintf(hh, sizeof hh, "UP/DOWN angle   LEFT/RIGHT power   SPACE shoot   1-3 spot   T preview   M cinema: %s   V replay   P pause   R restart", cineOn ? "ON" : "OFF");
         int w = textW(hh, GLUT_BITMAP_HELVETICA_10) + 24; roundRect(400 - w / 2.0, 3, w, 16, 8, t, t);
         col(1, 1, 1, 0.92); textC(400, 7, hh, GLUT_BITMAP_HELVETICA_10);
     }
@@ -1106,8 +1168,9 @@ static void drawOverlay() {
         bigText(400, py + ph - 62, 40, "BASKETBALL SHOTS", orange, 4.0f);
         col(0.85, 0.88, 1.0); textC(400, py + ph - 90, "Set the angle and power, then sink it!", GLUT_BITMAP_HELVETICA_12);
         const char* l[][2] = {{"UP / DOWN", "angle"}, {"LEFT / RIGHT", "power"}, {"SPACE", "shoot"}, {"1 / 2 / 3", "shooting spot"},
-                              {"T", "trajectory preview"}, {"V", "slow-motion replay"}, {"P", "pause"}, {"R", "restart"}};
-        for (int i = 0; i < 8; i++) {
+                              {"T", "trajectory preview"}, {"V", "slow-motion replay"}, {"P", "pause"}, {"R", "restart"},
+                              {"M", "cinematic shot camera"}};
+        for (int i = 0; i < 9; i++) {
             double x = px + 50 + (i % 2) * 220, y = py + ph - 135 - (i / 2) * 32;
             const float kt[4] = {0.22f, 0.26f, 0.44f, 1}; roundRect(x - 7, y - 7, textW(l[i][0], GLUT_BITMAP_HELVETICA_12) + 14, 22, 6, kt, kt);
             col(1, 0.8, 0.4); text(x, y, l[i][0], GLUT_BITMAP_HELVETICA_12);
@@ -1147,13 +1210,70 @@ static void drawOverlay() {
 // ======================================================================
 //  GLUT CALLBACKS
 // ======================================================================
+// Motion blur by frame feedback: blend the previous (already blurred) frame over this one,
+// then keep the result for the next frame. Plain OpenGL 1.1, no shaders or accumulation buffer.
+static void motionBlur() {
+    if (blurAmt < 0.02) { blurValid = false; return; }
+    if (!blurTex || blurTW < vpW || blurTH < vpH) {
+        blurTW = 1; while (blurTW < vpW) blurTW <<= 1;
+        blurTH = 1; while (blurTH < vpH) blurTH <<= 1;
+        if (!blurTex) glGenTextures(1, &blurTex);
+        glBindTexture(GL_TEXTURE_2D, blurTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, blurTW, blurTH, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+        blurValid = false;
+    }
+    glBindTexture(GL_TEXTURE_2D, blurTex);
+    if (blurValid) {
+        double u = vpW / (double)blurTW, v = vpH / (double)blurTH;
+        glEnable(GL_TEXTURE_2D); glColor4d(1, 1, 1, blurAmt);
+        glBegin(GL_QUADS);
+        glTexCoord2d(0, 0); glVertex2d(0, 0); glTexCoord2d(u, 0); glVertex2d(W, 0);
+        glTexCoord2d(u, v); glVertex2d(W, H); glTexCoord2d(0, v); glVertex2d(0, H);
+        glEnd(); glDisable(GL_TEXTURE_2D);
+    }
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, vpX, vpY, vpW, vpH);
+    blurValid = true;
+}
+// letterbox bars, vignette, slow-motion tag and the white flash on a basket
+static void drawCinematic() {
+    if (barsA > 0.01) {
+        double cx = W / 2.0, cy = H / 2.0, a = 0.5 * barsA;
+        glBegin(GL_TRIANGLE_STRIP);
+        for (int k = 0; k <= 48; k++) {
+            double ang = 2 * PI * k / 48, c = cos(ang), sn = sin(ang);
+            double m = std::min(c != 0 ? fabs(cx / c) : 1e9, sn != 0 ? fabs(cy / sn) : 1e9) * 1.01;
+            glColor4d(0, 0, 0, 0); glVertex2d(cx + c * cx * 0.72, cy + sn * cy * 0.72);
+            glColor4d(0, 0, 0, a); glVertex2d(cx + c * m, cy + sn * m);
+        }
+        glEnd();
+        double bh = 42 * barsA;
+        glColor4d(0, 0, 0, 1);
+        glBegin(GL_QUADS);
+        glVertex2d(0, 0); glVertex2d(W, 0); glVertex2d(W, bh); glVertex2d(0, bh);
+        glVertex2d(0, H - bh); glVertex2d(W, H - bh); glVertex2d(W, H); glVertex2d(0, H);
+        glEnd();
+    }
+    if (timeScale < 0.8 && inFlight) { col(1.0, 0.8, 0.25, (0.8 - timeScale) * 2.0); textC(400, 42 * barsA + 26, "SLOW MOTION", GLUT_BITMAP_HELVETICA_12); }
+    if (flashA > 0.01) {
+        glColor4d(1, 1, 0.95, flashA);
+        glBegin(GL_QUADS); glVertex2d(0, 0); glVertex2d(W, 0); glVertex2d(W, H); glVertex2d(0, H); glEnd();
+    }
+}
+
 static void display() {
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_LINE_SMOOTH); glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
     glEnable(GL_MULTISAMPLE);
+    // world drawn through the cinematic camera (zoom, pan, tilt, shake)
     glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    double sx = shakeAmp * sin(shakeT * 53.0), sy = shakeAmp * sin(shakeT * 41.0 + 1.3);
+    glTranslated(400 + sx, 300 + sy, 0); glRotated(camRot, 0, 0, 1); glScaled(camZ, camZ, 1); glTranslated(-camX, -camY, 0);
     drawScene();
+    glLoadIdentity();
+    motionBlur();
+    drawCinematic();
     drawHUD();
     drawOverlay();
     glutSwapBuffers();
@@ -1163,7 +1283,8 @@ static void reshape(int w, int h) {
     winW = w; winH = h;
     double s = std::min(w / (double)W, h / (double)H);
     int vw = (int)(W * s), vh = (int)(H * s);
-    glViewport((w - vw) / 2, (h - vh) / 2, vw, vh);
+    vpX = (w - vw) / 2; vpY = (h - vh) / 2; vpW = std::max(vw, 1); vpH = std::max(vh, 1); blurValid = false;
+    glViewport(vpX, vpY, vpW, vpH);
     glMatrixMode(GL_PROJECTION); glLoadIdentity(); gluOrtho2D(0, W, 0, H);
     glMatrixMode(GL_MODELVIEW); glLoadIdentity();
 }
@@ -1206,6 +1327,7 @@ static void keyboard(unsigned char k, int, int) {
         break;
     case 'r': case 'R': startGame(); break;
     case 't': case 'T': previewOn = !previewOn; break;
+    case 'm': case 'M': cineOn = !cineOn; break;
     case 'v': case 'V':
         if (state == ST_PLAY) { if (replaying) replaying = false; else if (!inFlight) startReplay(); }
         break;

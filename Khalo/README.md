@@ -9,7 +9,10 @@ Single source file: `basketball.cpp` (2D, orthographic, fixed 1/240 s physics st
 
 ## Controls
 Up/Down angle, Left/Right power, Space shoot, 1/2/3 shooting spot, T preview on/off (+1 bonus when off),
-V slow-motion replay, P pause, R restart, Esc quit.
+V slow-motion replay, P pause, R restart, M cinematic shot camera on/off, Esc quit.
+
+When you shoot, the cinematic camera zooms in and follows the ball, then closes in on the rim, with frame-feedback
+motion blur, a glowing ball trail, slow motion near the rim, camera shake on hits, letterbox bars and a flash on a basket.
 
 ## Rules implemented
 Swept collision vs rim (2 circles) and backboard (rectangle); gravity, drag, Magnus backspin, floor bounce, energy loss;
