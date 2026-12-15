@@ -97,7 +97,9 @@ static GLuint sceneList = 0, texWood = 0, texBall = 0, texCrowd = 0;
 static GLUquadric* quad = nullptr; static GLUquadric* ballQuad = nullptr;
 static bool demo = false; static double demoT = 0; static int demoPhase = 0;
 static bool gShadow = false;                 // true while drawing projected shadows (no colours)
-static double camE[3], camT[3]; static bool camInit = false;
+static double camE[3], camT[3], camU[3] = {0, 1, 0}; static bool camInit = false;
+static int camMode = 0;                                      // C key: 0 behind, 1 side, 2 top
+static const char* CAM_NAME[3] = {"BEHIND", "SIDE", "TOP"};
 
 // net
 static const int NN = 16, NR = 7;
@@ -1039,7 +1041,7 @@ static void shadowMatrix(GLfloat m[16], const GLfloat lp[4]) {
 
 static void setupCamera() {
     double aspect = winW / (double)winH, fov = 50;
-    double e[3], t[3];
+    double e[3], t[3], up[3] = {0, 1, 0};
     bool snap = false;
     if (state == ST_MENU) {
         double a = 0.6 * sin(0.18 * clockT);
@@ -1051,23 +1053,36 @@ static void setupCamera() {
         double mx = s.x * 0.5, mz = s.z * 0.5, off = l * 0.85 + 2.6; fov = 46;
         e[0] = mx + (-dz) * off; e[2] = mz + dx * off; e[1] = 2.3; t[0] = mx; t[1] = 2.4; t[2] = mz;
     } else {
-        // steady camera: behind and a little right of the shooter, on the line to the hoop
-        // (it does not turn with the aim, so the aim line visibly moves against the hoop)
+        // steady cameras that do not turn with the aim, so the aim line moves against the hoop
         double fx = hoopX - spotX(), fz = -spotZ(), d = sqrt(fx * fx + fz * fz); fx /= d; fz /= d;
         double side = spotX() > 0.5 ? -1.0 : 1.0;                  // the side toward mid-court
         double rx = -fz * side, rz = fx * side;
-        e[0] = spotX() - fx * 4.4 + rx * 2.6; e[1] = 3.3; e[2] = spotZ() - fz * 4.4 + rz * 2.6;
-        e[0] = std::max(-WALL_X + 1.0, std::min(WALL_X - 1.0, e[0]));
-        t[0] = spotX() + fx * d * 0.5; t[1] = 2.3; t[2] = spotZ() + fz * d * 0.5;
-        fov = 52;
+        double mx = (spotX() + hoopX) * 0.5, mz = spotZ() * 0.5;   // halfway to the hoop
+        if (camMode == 0) {                                        // behind the shooter
+            e[0] = spotX() - fx * 4.4 + rx * 2.6; e[1] = 3.3; e[2] = spotZ() - fz * 4.4 + rz * 2.6;
+            t[0] = spotX() + fx * d * 0.5; t[1] = 2.3; t[2] = spotZ() + fz * d * 0.5;
+            fov = 52;
+        } else if (camMode == 1) {                                 // side-on, like the 2D game
+            double off = d * 0.95 + 3.2;
+            e[0] = mx + rx * off; e[1] = 2.6; e[2] = mz + rz * off;
+            t[0] = mx; t[1] = 2.7; t[2] = mz;
+            fov = 56;
+        } else {                                                   // top-down, shot goes "up" the screen
+            e[0] = mx - fx * 0.2; e[1] = d * 1.25 + 6.5; e[2] = mz - fz * 0.2;
+            t[0] = mx + fx * 1.1; t[1] = 0.0; t[2] = mz + fz * 1.1;
+            up[0] = fx; up[1] = 0; up[2] = fz;
+            fov = 50;
+        }
+        e[0] = std::max(-WALL_X + 0.8, std::min(WALL_X - 0.8, e[0]));
+        e[2] = std::max(WALL_ZB + 0.8, std::min(WALL_ZF - 0.8, e[2]));
     }
-    if (!camInit || snap) { for (int i = 0; i < 3; i++) { camE[i] = e[i]; camT[i] = t[i]; } camInit = true; }
+    if (!camInit || snap) { for (int i = 0; i < 3; i++) { camE[i] = e[i]; camT[i] = t[i]; camU[i] = up[i]; } camInit = true; }
     else {
         double k = 1.0 - exp(-6.0 * frameDt);
-        for (int i = 0; i < 3; i++) { camE[i] += (e[i] - camE[i]) * k; camT[i] += (t[i] - camT[i]) * k; }
+        for (int i = 0; i < 3; i++) { camE[i] += (e[i] - camE[i]) * k; camT[i] += (t[i] - camT[i]) * k; camU[i] += (up[i] - camU[i]) * k; }
     }
     glMatrixMode(GL_PROJECTION); glLoadIdentity(); gluPerspective(fov, aspect, 0.1, 90.0);
-    glMatrixMode(GL_MODELVIEW); glLoadIdentity(); gluLookAt(camE[0], camE[1], camE[2], camT[0], camT[1], camT[2], 0, 1, 0);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity(); gluLookAt(camE[0], camE[1], camE[2], camT[0], camT[1], camT[2], camU[0], camU[1], camU[2]);
 }
 
 static void drawWorld() {
@@ -1227,7 +1242,8 @@ static void drawHUD() {
     // ---- controls hint ----
     {
         const float t[4] = {0.02f, 0.03f, 0.08f, 0.65f};
-        const char* h = "LEFT/RIGHT heading   UP/DOWN elevation   W/S power   SPACE shoot   1-3 spot   T preview   V replay   P pause   R restart";
+        char h[200];
+        snprintf(h, sizeof h, "LEFT/RIGHT heading   UP/DOWN elevation   W/S power   SPACE shoot   C camera: %s   1-3 spot   T preview   V replay   P pause   R restart", CAM_NAME[camMode]);
         int w = textW(h, GLUT_BITMAP_HELVETICA_12) + 30; roundRect(winW / 2.0 - w / 2, 8, w, 24, 12, t, t);
         col(0.85, 0.88, 1.0, 0.95); textC(winW / 2.0, 15, h, GLUT_BITMAP_HELVETICA_12);
     }
@@ -1361,6 +1377,7 @@ static void keyboard(unsigned char k, int, int) {
     case 'p': case 'P': if (state == ST_PLAY) state = ST_PAUSE; else if (state == ST_PAUSE) state = ST_PLAY; break;
     case 'r': case 'R': startGame(); break;
     case 't': case 'T': previewOn = !previewOn; break;
+    case 'c': case 'C': camMode = (camMode + 1) % 3; break;
     case 'v': case 'V':
         if (state == ST_PLAY) { if (replaying) replaying = false; else if (!inFlight) startReplay(); }
         break;
