@@ -683,11 +683,11 @@ static void drawArm(const Look& L, double sx, double sy, const double h[2], doub
 static void drawAthlete(double x, double jy, bool faceLeft, const Look& L, const Pose& P) {
     glPushMatrix(); glTranslated(x, FLOOR_Y + jy, 0);
     if (faceLeft) glScaled(-1, 1, 1);
-    const double FAR = 0.72;
+    const double BACK_SHADE = 0.72;
     double hy = P.hipY, shx = 2 + P.lean, shy = hy + 36;
     // far side (darker)
-    drawArm(L, shx - 3, shy, P.fh, FAR);
-    drawLeg(L, -3, hy, P.ff, FAR);
+    drawArm(L, shx - 3, shy, P.fh, BACK_SHADE);
+    drawLeg(L, -3, hy, P.ff, BACK_SHADE);
     // torso + shorts
     blob(0, hy + 2, 13, 10, L.shorts);
     part(0, hy + 4, shx, shy - 2, 12.5, 14.5, L.jersey);
