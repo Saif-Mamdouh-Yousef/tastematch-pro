@@ -1,5 +1,10 @@
 # Basketball Shots (C++ / OpenGL + GLUT)
 
+## How to run
+Double-click `basketball.exe` (2D) or `basketball3d.exe` (3D bonus). Keep the `.dll` files in the same folder.
+Press SPACE on the menu to start; the controls are listed on screen.
+
+
 Single source file: `basketball.cpp` (2D, orthographic, fixed 1/240 s physics step).
 
 ## Build
