@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.10)
+project(BasketballShots CXX)
+set(CMAKE_CXX_STANDARD 17)
+find_package(OpenGL REQUIRED)
+find_package(GLUT REQUIRED)
+add_executable(basketball basketball.cpp)
+target_link_libraries(basketball OpenGL::GL OpenGL::GLU GLUT::GLUT)
