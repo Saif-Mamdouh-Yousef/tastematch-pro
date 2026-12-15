@@ -929,8 +929,8 @@ static void drawPreview(const Hoop& h) {
         stepBall(b, f, DT, h);
         if (s % every == 0) {
             double a = 1.0 - (double)s / steps * 0.75;
-            col(1.0, 0.85, 0.3, a * 0.35); fillCircle(b.x, b.y, 5.0, 12);
-            col(1.0, 1.0, 1.0, a); fillCircle(b.x, b.y, 2.6, 10);
+            col(1.0, 1.0, 1.0, a * 0.45); fillCircle(b.x, b.y, 4.6, 12);
+            col(0.0, 0.0, 0.0, a); fillCircle(b.x, b.y, 3.2, 10);
         }
     }
 }
