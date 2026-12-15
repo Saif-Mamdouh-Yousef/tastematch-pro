@@ -405,12 +405,16 @@ static void updateConfetti(double dt) {
 static void update(double dt) {
     if (msgTimer > 0) msgTimer -= dt;
     if (state == ST_PLAY && !inFlight && !replaying) {
-        if (kLeft) heading -= 25 * dt;
-        if (kRight) heading += 25 * dt;
-        if (kUp) elev += 35 * dt;
-        if (kDown) elev -= 35 * dt;
-        if (kW) power += 40 * dt;
-        if (kS) power -= 40 * dt;
+        // fine control: a key starts slow and speeds up the longer it is held
+        static double hH = 0, hE = 0, hP = 0;
+        hH = (kLeft || kRight) ? hH + dt : 0; hE = (kUp || kDown) ? hE + dt : 0; hP = (kW || kS) ? hP + dt : 0;
+        auto ramp = [](double t) { return std::min(1.0, 0.15 + t * 0.85); };
+        if (kLeft) heading -= 18 * ramp(hH) * dt;
+        if (kRight) heading += 18 * ramp(hH) * dt;
+        if (kUp) elev += 28 * ramp(hE) * dt;
+        if (kDown) elev -= 28 * ramp(hE) * dt;
+        if (kW) power += 35 * ramp(hP) * dt;
+        if (kS) power -= 35 * ramp(hP) * dt;
         heading = std::max(-25.0, std::min(25.0, heading));
         elev = std::max(15.0, std::min(80.0, elev));
         power = std::max(0.0, std::min(100.0, power));
@@ -917,17 +921,43 @@ static void drawPreview() {
     double ee = 4.0 * s * sin(elev * 0.9 + power * 0.37);
     double ep = 6.0 * s * cos(elev * 0.5 + power * 0.61 + heading);
     Ball b = launchBall(heading + eh, elev + ee, std::max(0.0, std::min(100.0, power + ep)));
-    Shot f; int steps = (int)(PREVIEW_TIME / DT), every = 30;
-    glDisable(GL_LIGHTING);
+    Shot f; int steps = (int)(PREVIEW_TIME / DT);
+    std::vector<Ball> pts; pts.push_back(b);
+    bool cross = false; double cx = 0, cz = 0;
     for (int st = 1; st <= steps; st++) {
+        double py = b.y;
         stepBall(b, f, DT, hoopX);
-        if (st % every == 0) {
-            double a = 1.0 - (double)st / steps * 0.7;
-            glColor4d(1.0, 0.85, 0.35, a * 0.35); glPushMatrix(); glTranslated(b.x, b.y, b.z); glutSolidSphere(0.05, 10, 6); glPopMatrix();
-            glColor4d(1.0, 1.0, 1.0, a); glPushMatrix(); glTranslated(b.x, b.y, b.z); glutSolidSphere(0.028, 8, 6); glPopMatrix();
+        if (st % 6 == 0) pts.push_back(b);
+        if (!cross && py >= RIM_H && b.y < RIM_H && b.vy < 0) { cross = true; cx = b.x; cz = b.z; }
+    }
+    glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_LINE_BIT | GL_POINT_BIT);
+    glDisable(GL_LIGHTING); glDisable(GL_FOG); glDisable(GL_TEXTURE_2D); glDepthFunc(GL_ALWAYS); glDepthMask(GL_FALSE); glEnable(GL_POINT_SMOOTH); glEnable(GL_LINE_SMOOTH);
+    int n = (int)pts.size();
+    // dark outline, then a bright core, fading out toward the end
+    glLineWidth(9.0f); glBegin(GL_LINE_STRIP);
+    for (int i = 0; i < n; i++) { glColor4d(0.0, 0.0, 0.0, 0.75 * (1.0 - 0.6 * i / (double)n)); glVertex3d(pts[i].x, pts[i].y, pts[i].z); }
+    glEnd();
+    glLineWidth(5.0f); glBegin(GL_LINE_STRIP);
+    for (int i = 0; i < n; i++) { glColor4d(1.0, 0.86, 0.1, 1.0 - 0.55 * i / (double)n); glVertex3d(pts[i].x, pts[i].y, pts[i].z); }
+    glEnd();
+    // white beads every 0.1 s so the speed along the arc can be read
+    glPointSize(9.0f); glBegin(GL_POINTS);
+    for (int i = 10; i < n; i += 10) { glColor4d(0, 0, 0, 0.8); glVertex3d(pts[i].x, pts[i].y, pts[i].z); }
+    glEnd();
+    glPointSize(5.0f); glBegin(GL_POINTS);
+    for (int i = 10; i < n; i += 10) { glColor4d(1, 1, 1, 1); glVertex3d(pts[i].x, pts[i].y, pts[i].z); }
+    glEnd(); glPointSize(1.0f);
+    // where the ball drops through rim height: a ring the size of the ball
+    if (cross) {
+        for (int pass = 0; pass < 2; pass++) {
+            glLineWidth(pass ? 3.0f : 6.0f);
+            if (pass) glColor4d(0.2, 1.0, 0.4, 1.0); else glColor4d(0, 0, 0, 0.8);
+            glBegin(GL_LINE_LOOP);
+            for (int k = 0; k < 24; k++) { double a = 2 * PI * k / 24; glVertex3d(cx + BR * cos(a), RIM_H, cz + BR * sin(a)); }
+            glEnd();
         }
     }
-    glEnable(GL_LIGHTING);
+    glPopAttrib();
 }
 
 static void drawSpots() {
@@ -1021,9 +1051,15 @@ static void setupCamera() {
         double mx = s.x * 0.5, mz = s.z * 0.5, off = l * 0.85 + 2.6; fov = 46;
         e[0] = mx + (-dz) * off; e[2] = mz + dx * off; e[1] = 2.3; t[0] = mx; t[1] = 2.4; t[2] = mz;
     } else {
-        double dx, dz; aimDir(heading * 0.7, dx, dz);
-        e[0] = spotX() - dx * 3.6; e[2] = spotZ() - dz * 3.6; e[1] = 3.9;
-        t[0] = e[0] + dx * 8.0; t[1] = 1.75; t[2] = e[2] + dz * 8.0;
+        // steady camera: behind and a little right of the shooter, on the line to the hoop
+        // (it does not turn with the aim, so the aim line visibly moves against the hoop)
+        double fx = hoopX - spotX(), fz = -spotZ(), d = sqrt(fx * fx + fz * fz); fx /= d; fz /= d;
+        double side = spotX() > 0.5 ? -1.0 : 1.0;                  // the side toward mid-court
+        double rx = -fz * side, rz = fx * side;
+        e[0] = spotX() - fx * 4.4 + rx * 2.6; e[1] = 3.3; e[2] = spotZ() - fz * 4.4 + rz * 2.6;
+        e[0] = std::max(-WALL_X + 1.0, std::min(WALL_X - 1.0, e[0]));
+        t[0] = spotX() + fx * d * 0.5; t[1] = 2.3; t[2] = spotZ() + fz * d * 0.5;
+        fov = 52;
     }
     if (!camInit || snap) { for (int i = 0; i < 3; i++) { camE[i] = e[i]; camT[i] = t[i]; } camInit = true; }
     else {

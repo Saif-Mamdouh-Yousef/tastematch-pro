@@ -35,3 +35,5 @@ Smooth camera behind the player, side-on slow-motion replay camera. Needs a sten
 The shot has two angles (heading around Y, elevation around X) so the velocity splits into vx, vy, vz; rim collision is
 computed on the X-Z circle at rim height. Controls: Left/Right heading, Up/Down elevation, W/S power, Space shoot,
 1/2/3 spot, T preview, V replay, P pause, R restart. Best score is saved to `best3d.txt`.
+Aiming: tap a key for small steps, hold it to move faster. The camera stays fixed behind the shooter (off to the side,
+facing the hoop), and the yellow aim line shows the first 1.5 s; the green ring marks where the ball drops through rim height.
