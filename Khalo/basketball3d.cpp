@@ -98,7 +98,11 @@ static GLUquadric* quad = nullptr; static GLUquadric* ballQuad = nullptr;
 static bool demo = false; static double demoT = 0; static int demoPhase = 0;
 static bool gShadow = false;                 // true while drawing projected shadows (no colours)
 static double camE[3], camT[3], camU[3] = {0, 1, 0}; static bool camInit = false;
-static int camMode = 0;                                      // C key: 0 behind, 1 side, 2 top
+static int camMode = 0;
+// shot cinematics: chase camera, slow motion, shake, motion blur (M toggles)
+static bool cineOn = true;
+static double timeScale = 1, slowHold = 0, shakeAmp = 0, shakeT = 0, flashA = 0, barsA = 0, blurAmt = 0, camFov = 50;
+static GLuint blurTex = 0; static int blurTW = 0, blurTH = 0; static bool blurValid = false;                                      // C key: 0 behind, 1 side, 2 top
 static const char* CAM_NAME[3] = {"BEHIND", "SIDE", "TOP"};
 
 // net
@@ -373,6 +377,7 @@ static void onScore() {
     char buf[64]; snprintf(buf, sizeof buf, "%s  +%d", name.c_str(), pts);
     setMsg(buf, 1.0f, 0.78f, 0.2f);
     spawnConfetti(hoopX, RIM_H + 0.1, 0, shot.rim ? 70 : 140);
+    slowHold = 0.6; flashA = 0.35; shakeAmp = std::max(shakeAmp, 0.05);
 }
 static void endShot() {
     inFlight = false;
@@ -384,9 +389,13 @@ static void endShot() {
     if (levelScore >= LV[level].target) endLevel(true);
 }
 static void flightStep() {
+    double v0x = ball.vx, v0y = ball.vy, v0z = ball.vz;
     stepBall(ball, shot, DT, hoopX);
     int c = netStep(hoopX, &ball);
     if (c > 0) { double k = exp(-4.0 * DT); ball.vx *= k; ball.vz *= k; ball.vy *= exp(-2.0 * DT); }
+    double dvx = ball.vx - v0x, dvy = ball.vy - v0y + G * DT, dvz = ball.vz - v0z;
+    double dv = sqrt(dvx * dvx + dvy * dvy + dvz * dvz);     // sudden change = an impact
+    if (dv > 1.0) shakeAmp = std::max(shakeAmp, std::min(0.10, dv * 0.016));
     defenderBlock(ball, shot);
     shotTime += DT;
     if ((stepCount++ % 10) == 0) { Frame fr = {ball.x, ball.y, ball.z, ball.ang, ball.ax, ball.az, hoopX}; rec.push_back(fr); }
@@ -406,6 +415,22 @@ static void updateConfetti(double dt) {
 }
 static void update(double dt) {
     if (msgTimer > 0) msgTimer -= dt;
+    // ---- shot cinematics (real time) ----
+    {
+        bool cine = cineOn && inFlight && state == ST_PLAY && !replaying;
+        double ts = 1.0;
+        if (cine) {
+            double dx = ball.x - hoopX, dz = ball.z, dh = sqrt(dx * dx + dz * dz);
+            if ((dh < 1.0 && fabs(ball.y - RIM_H) < 0.9 && ball.vy < 0.5) || slowHold > 0) ts = 0.3;   // bullet time at the rim
+        }
+        if (slowHold > 0) slowHold -= dt;
+        timeScale += (ts - timeScale) * (1.0 - exp(-10.0 * dt));
+        shakeAmp *= exp(-7.0 * dt); flashA *= exp(-5.0 * dt); shakeT += dt;
+        barsA += ((cine ? 1.0 : 0.0) - barsA) * (1.0 - exp(-5.0 * dt));
+        blurAmt += ((cine ? 0.55 : 0.0) - blurAmt) * (1.0 - exp(-(cine ? 5.0 : 14.0) * dt));
+        if (!inFlight) timeScale = 1.0;
+        dt *= timeScale;                                          // the game runs slower in bullet time
+    }
     if (state == ST_PLAY && !inFlight && !replaying) {
         // fine control: a key starts slow and speeds up the longer it is held
         static double hH = 0, hE = 0, hP = 0;
@@ -1073,16 +1098,34 @@ static void setupCamera() {
             up[0] = fx; up[1] = 0; up[2] = fz;
             fov = 50;
         }
+        if (cineOn && inFlight) {
+            // cinematic: chase the ball, then swing round to a close-up of the rim as it arrives
+            double ux = -fz, uz = fx;                               // always the same side for the shot
+            double chE[3] = {ball.x - fx * 2.4 + ux * 1.5, ball.y + 0.7, ball.z - fz * 2.4 + uz * 1.5};
+            double chT[3] = {ball.x + (hoopX - ball.x) * 0.3, ball.y + (RIM_H - ball.y) * 0.3, ball.z + (0 - ball.z) * 0.3};
+            double rmE[3] = {hoopX + ux * 2.3 - fx * 1.7, RIM_H + 0.45, uz * 2.3 - fz * 1.7};
+            double rmT[3] = {hoopX + (ball.x - hoopX) * 0.3, RIM_H - 0.15 + (ball.y - RIM_H) * 0.3, ball.z * 0.3};
+            double dx = ball.x - hoopX, dz = ball.z, dh = sqrt(dx * dx + dz * dz);
+            double w = std::max(0.0, std::min(1.0, (3.4 - dh) / 2.2)); w = w * w * (3 - 2 * w);
+            for (int i = 0; i < 3; i++) { e[i] = chE[i] + (rmE[i] - chE[i]) * w; t[i] = chT[i] + (rmT[i] - chT[i]) * w; }
+            up[0] = 0; up[1] = 1; up[2] = 0;
+            fov = 60 - 18 * w;
+            e[1] = std::max(0.5, e[1]);
+        }
         e[0] = std::max(-WALL_X + 0.8, std::min(WALL_X - 0.8, e[0]));
         e[2] = std::max(WALL_ZB + 0.8, std::min(WALL_ZF - 0.8, e[2]));
     }
-    if (!camInit || snap) { for (int i = 0; i < 3; i++) { camE[i] = e[i]; camT[i] = t[i]; camU[i] = up[i]; } camInit = true; }
+    if (!camInit || snap) { for (int i = 0; i < 3; i++) { camE[i] = e[i]; camT[i] = t[i]; camU[i] = up[i]; } camFov = fov; camInit = true; }
     else {
-        double k = 1.0 - exp(-6.0 * frameDt);
+        double k = 1.0 - exp(-(cineOn && inFlight ? 7.0 : 6.0) * frameDt);
         for (int i = 0; i < 3; i++) { camE[i] += (e[i] - camE[i]) * k; camT[i] += (t[i] - camT[i]) * k; camU[i] += (up[i] - camU[i]) * k; }
+        camFov += (fov - camFov) * k;
     }
-    glMatrixMode(GL_PROJECTION); glLoadIdentity(); gluPerspective(fov, aspect, 0.1, 90.0);
-    glMatrixMode(GL_MODELVIEW); glLoadIdentity(); gluLookAt(camE[0], camE[1], camE[2], camT[0], camT[1], camT[2], camU[0], camU[1], camU[2]);
+    // camera shake (not fed back into the smoothed camera)
+    double sx = shakeAmp * sin(shakeT * 53.0), sy = shakeAmp * sin(shakeT * 41.0 + 1.3), sz = shakeAmp * sin(shakeT * 47.0 + 2.1);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); gluPerspective(camFov, aspect, 0.1, 90.0);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    gluLookAt(camE[0] + sx * 0.5, camE[1] + sy * 0.5, camE[2] + sz * 0.5, camT[0] + sx, camT[1] + sy, camT[2] + sz, camU[0], camU[1], camU[2]);
 }
 
 static void drawWorld() {
@@ -1123,6 +1166,22 @@ static void drawWorld() {
         glEnd(); glLineWidth(1.0f); glEnable(GL_LIGHTING);
     }
     if (previewOn && state == ST_PLAY && !inFlight && !replayActive()) drawPreview();
+    if (inFlight && !replayActive() && rec.size() > 1) {          // glowing streak behind the ball
+        glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_LINE_BIT | GL_COLOR_BUFFER_BIT);
+        glDisable(GL_LIGHTING); glDisable(GL_TEXTURE_2D); glDepthMask(GL_FALSE); glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        int n = (int)rec.size(), first = std::max(0, n - 22);
+        for (int pass = 0; pass < 2; pass++) {
+            glLineWidth(pass ? 4.0f : 11.0f); glBegin(GL_LINE_STRIP);
+            for (int i = first; i < n; i++) {
+                double a = (i - first + 1) / (double)(n - first + 1);
+                if (pass) glColor4d(1.0, 0.95, 0.8, a * 0.8); else glColor4d(1.0, 0.5, 0.1, a * 0.35);
+                glVertex3d(rec[i].x, rec[i].y, rec[i].z);
+            }
+            glVertex3d(ball.x, ball.y, ball.z);
+            glEnd();
+        }
+        glPopAttrib();
+    }
     drawConfetti();
     drawHoopStructure(hx, true);                                  // glass last (transparent)
 }
@@ -1243,7 +1302,7 @@ static void drawHUD() {
     {
         const float t[4] = {0.02f, 0.03f, 0.08f, 0.65f};
         char h[200];
-        snprintf(h, sizeof h, "LEFT/RIGHT heading   UP/DOWN elevation   W/S power   SPACE shoot   C camera: %s   1-3 spot   T preview   V replay   P pause   R restart", CAM_NAME[camMode]);
+        snprintf(h, sizeof h, "LEFT/RIGHT heading   UP/DOWN elevation   W/S power   SPACE shoot   C camera: %s   M cinema: %s   1-3 spot   T preview   V replay   P pause   R restart", CAM_NAME[camMode], cineOn ? "ON" : "OFF");
         int w = textW(h, GLUT_BITMAP_HELVETICA_12) + 30; roundRect(winW / 2.0 - w / 2, 8, w, 24, 12, t, t);
         col(0.85, 0.88, 1.0, 0.95); textC(winW / 2.0, 15, h, GLUT_BITMAP_HELVETICA_12);
     }
@@ -1315,6 +1374,59 @@ static void drawOverlay() {
 // ======================================================================
 //  GLUT CALLBACKS
 // ======================================================================
+// Motion blur by frame feedback: blend the previous (already blurred) frame over this one,
+// then keep the result for the next frame. Works with plain OpenGL 1.1 (no shaders/accum buffer).
+static void motionBlur() {
+    if (blurAmt < 0.02) { blurValid = false; return; }
+    if (!blurTex || blurTW < winW || blurTH < winH) {
+        blurTW = 1; while (blurTW < winW) blurTW <<= 1;
+        blurTH = 1; while (blurTH < winH) blurTH <<= 1;
+        if (!blurTex) glGenTextures(1, &blurTex);
+        glBindTexture(GL_TEXTURE_2D, blurTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, blurTW, blurTH, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+        blurValid = false;
+    }
+    glBindTexture(GL_TEXTURE_2D, blurTex);
+    if (blurValid) {
+        double u = winW / (double)blurTW, v = winH / (double)blurTH;
+        glEnable(GL_TEXTURE_2D); glColor4d(1, 1, 1, blurAmt);
+        glBegin(GL_QUADS);
+        glTexCoord2d(0, 0); glVertex2d(0, 0); glTexCoord2d(u, 0); glVertex2d(winW, 0);
+        glTexCoord2d(u, v); glVertex2d(winW, winH); glTexCoord2d(0, v); glVertex2d(0, winH);
+        glEnd(); glDisable(GL_TEXTURE_2D);
+    }
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, winW, winH);
+    blurValid = true;
+}
+// letterbox bars, vignette and the white flash on a basket
+static void drawCinematic() {
+    if (barsA > 0.01) {
+        double cx = winW / 2.0, cy = winH / 2.0, a = 0.55 * barsA;
+        glBegin(GL_TRIANGLE_STRIP);                              // vignette: clear ellipse -> dark corners
+        for (int k = 0; k <= 48; k++) {
+            double ang = 2 * PI * k / 48, c = cos(ang), s = sin(ang);
+            double m = std::min(c != 0 ? fabs(cx / c) : 1e9, s != 0 ? fabs(cy / s) : 1e9) * 1.01;
+            glColor4d(0, 0, 0, 0); glVertex2d(cx + c * cx * 0.72, cy + s * cy * 0.72);
+            glColor4d(0, 0, 0, a); glVertex2d(cx + c * m, cy + s * m);
+        }
+        glEnd();
+        double bh = winH * 0.075 * barsA;                        // letterbox bars slide in
+        glColor4d(0, 0, 0, 1);
+        glBegin(GL_QUADS);
+        glVertex2d(0, 0); glVertex2d(winW, 0); glVertex2d(winW, bh); glVertex2d(0, bh);
+        glVertex2d(0, winH - bh); glVertex2d(winW, winH - bh); glVertex2d(winW, winH); glVertex2d(0, winH);
+        glEnd();
+    }
+    if (timeScale < 0.8 && inFlight) {                          // slow-motion tag
+        col(1.0, 0.8, 0.25, (0.8 - timeScale) * 2.0);
+        textC(winW / 2.0, winH * 0.075 * barsA + 14, "SLOW MOTION", GLUT_BITMAP_HELVETICA_12);
+    }
+    if (flashA > 0.01) {
+        glColor4d(1, 1, 0.95, flashA);
+        glBegin(GL_QUADS); glVertex2d(0, 0); glVertex2d(winW, 0); glVertex2d(winW, winH); glVertex2d(0, winH); glEnd();
+    }
+}
 static void display() {
     glClearColor(0.012f, 0.014f, 0.03f, 1); glClearStencil(0);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -1336,10 +1448,12 @@ static void display() {
     glDisable(GL_FOG); glDisable(GL_LIGHTING); glDisable(GL_DEPTH_TEST);
     glMatrixMode(GL_PROJECTION); glLoadIdentity(); gluOrtho2D(0, winW, 0, winH);
     glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    motionBlur();
+    drawCinematic();
     drawHUD(); drawOverlay();
     glutSwapBuffers();
 }
-static void reshape(int w, int h) { winW = std::max(w, 1); winH = std::max(h, 1); }
+static void reshape(int w, int h) { winW = std::max(w, 1); winH = std::max(h, 1); blurValid = false; }
 
 static void tick(int) {
     int now = glutGet(GLUT_ELAPSED_TIME);
@@ -1378,6 +1492,7 @@ static void keyboard(unsigned char k, int, int) {
     case 'r': case 'R': startGame(); break;
     case 't': case 'T': previewOn = !previewOn; break;
     case 'c': case 'C': camMode = (camMode + 1) % 3; break;
+    case 'm': case 'M': cineOn = !cineOn; break;
     case 'v': case 'V':
         if (state == ST_PLAY) { if (replaying) replaying = false; else if (!inFlight) startReplay(); }
         break;

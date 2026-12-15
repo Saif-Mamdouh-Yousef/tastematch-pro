@@ -37,4 +37,6 @@ computed on the X-Z circle at rim height. Controls: Left/Right heading, Up/Down 
 1/2/3 spot, T preview, V replay, P pause, R restart. Best score is saved to `best3d.txt`.
 Aiming: tap a key for small steps, hold it to move faster. C switches the camera: BEHIND (over the shooter's shoulder),
 SIDE (side-on like the 2D game, best for judging elevation and power) and TOP (overhead, best for heading). The
-cameras stay still while you aim, and the yellow aim line shows the first 1.5 s; the green ring marks where the ball drops through rim height.
+cameras stay still while you aim. When you shoot, a cinematic camera (M toggles it) chases the ball and swings to a
+close-up of the rim, with frame-feedback motion blur, a glowing ball trail, slow motion near the rim, camera shake on
+rim/board/floor hits, letterbox bars and a flash on a basket. While aiming, the yellow aim line shows the first 1.5 s; the green ring marks where the ball drops through rim height.
